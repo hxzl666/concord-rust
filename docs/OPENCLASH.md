@@ -118,8 +118,8 @@
 
 | 契约项 | OpenClash / mihomo 约定 | Concord 现状 | 状态 |
 |---|---|---|---|
-| 静态 musl 发布资产 | OpenWrt aarch64 / x86_64 静态二进制 | `.github/workflows/release.yaml` 新增 `aarch64-unknown-linux-musl` 与 `x86_64-unknown-linux-musl`（`profile.openwrt` thin LTO、`jemalloc` `LG_PAGE=12`、无 `PT_INTERP` / `DT_NEEDED`），同时产出 `concord-v<ver>-<target>{,.tar.gz}` 与裸二进制 `clash_meta-<arch>-musl` 及动态 `SHA256SUMS`（draft release） | 已对齐（代码）/ 未验（CI/真机） |
-| 独立安装/升级与回滚脚本 | 不复用 OpenClash 原生 `openclash_core.sh`（防止被自动覆盖回 Mihomo） | 提供 POSIX `sh` (`set -eu`) 脚本 `scripts/openclash-install.sh`：下载最新 release 的 `clash_meta-<arch>-musl` 与 `SHA256SUMS` 校验、比对 `-v` 第 3 字段只升不降（无法解析则拒绝）、备份旧二进制、先过 `-v` 与 `-t -d /etc/openclash` 才原子替换并建 `/etc/openclash/clash` 软链接、失败或中断自动零额外空间回滚、**不自动重启 OpenClash** | 已对齐（代码）/ 未验（CI/真机） |
+| 静态 musl 发布资产 | OpenWrt aarch64 / x86_64 静态二进制 | `.github/workflows/release.yaml` 新增 `aarch64-unknown-linux-musl` 与 `x86_64-unknown-linux-musl`（`profile.openwrt` thin LTO、`jemalloc` `LG_PAGE=12`、无 `PT_INTERP` / `DT_NEEDED`），同时产出 `concord-v<ver>-<target>{,.tar.gz}` 与裸二进制 `clash_meta-<arch>-musl` 及动态 `SHA256SUMS`（draft release） | 已对齐（v0.2.0 CI 已发布）/ 未验（真机） |
+| 独立安装/升级与回滚脚本 | 不复用 OpenClash 原生 `openclash_core.sh`（防止被自动覆盖回 Mihomo） | 提供 POSIX `sh` (`set -eu`) 脚本 `scripts/openclash-install.sh`：下载最新 release 的 `clash_meta-<arch>-musl` 与 `SHA256SUMS` 校验、比对 `-v` 第 3 字段只升不降（无法解析则拒绝）、备份旧二进制、先过 `-v` 与 `-t -d /etc/openclash` 才原子替换并建 `/etc/openclash/clash` 软链接、失败或中断自动零额外空间回滚、**不自动重启 OpenClash** | 已对齐（v0.2.0 CI 已发布）/ 未验（真机） |
 | OpenClash 自动更新覆盖防护 | 关闭 OpenClash 内置 Meta 内核自动更新 | 需在路由器配置中关闭自动更新内核，统一通过 `scripts/openclash-install.sh` 升级 | 刻意差异 |
 | 二进制体积与路由器 Flash 占用 | mihomo 通常 ~20–30 MiB | `profile.openwrt`（thin LTO）aarch64 静态构建约 47 MiB，需在目标路由器确认剩余存储与 RAM 空间 | 未验 |
 

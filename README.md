@@ -1,111 +1,98 @@
 # Concord
 
-Concord is a proxy core written in Rust. It reads Clash profiles, routes connections by rules through proxy groups to
-an outbound protocol, and runs either on its own or inside an application over a control API. Across its published
-benchmarks against the Go cores mihomo and `sing-box`, it averages 16% more throughput, 31% less CPU for the same work
-and 56% less memory; the worst single result among those three is 19.6% more CPU per GB than `sing-box`, on SOCKS5
-UDP over TUN in a Windows virtual machine (see [Performance](#performance)). It also includes capabilities mihomo does
-not ship, notably HTTPS interception (MITM) with Surge, Loon, Quantumult X and Stash modules, and a NaiveProxy outbound.
+Concord 是用 Rust 写的代理内核：读 Clash 配置，按规则经代理组路由到出站协议，可独立运行，也可经控制 API
+嵌入应用。它同时对接 OpenClash，可作为 `clash_meta` 内核替换 mihomo——但真机全矩阵尚未验证完，
+**不称"无缝完成"**，差异与未验项见 [docs/OPENCLASH.md](docs/OPENCLASH.md)。
 
-## Highlights
+## 功能
 
-- **Your existing Clash profiles, with stricter handling.** Clash rules, proxy groups (including `smart`), providers
-  and DNS. A node Concord cannot build or does not support is set aside with a structured warning (`concord -t`)
-  instead of failing the whole profile.
-- **HTTPS interception (MITM) and module compatibility** *(not in mihomo)*. Optional MITM for listed hosts, with
-  header, URL and body rewrites (`jq` filters, Map Local and request-body mocks), QuickJS scripts (`http-request`,
-  `http-response`, `rule` and `dns`), `URL-REGEX`, `USER-AGENT` and `SCRIPT` rules, REJECT variants, and native reading
-  of Surge `.sgmodule`, Loon plugins, Quantumult X snippets and Stash `.stoverride`.
-- **Broad protocol coverage and server inbounds.** Outbounds: Shadowsocks, ShadowsocksR, VMess, VLESS with REALITY,
-  Trojan, AnyTLS, Snell (up to v6), Hysteria, Hysteria2, TUIC, ShadowQUIC, mieru, WireGuard (with AmneziaWG options),
-  OpenVPN, MASQUE, Tailscale, NaiveProxy *(not in mihomo)*, Gost relay, SSH, SOCKS5 and HTTP; over WebSocket, gRPC,
-  HTTP/2, HTTPUpgrade, xhttp, ShadowTLS, JLS, gost-plugin and sing-mux; with ECH and browser TLS fingerprints. The same
-  executable also runs protocol server inbounds (`listeners` for Shadowsocks, VMess, VLESS with Vision, Trojan, AnyTLS,
-  TUIC, Hysteria2 with masquerade, ShadowTLS v1–v3, sing-mux and Mux.Cool).
-- **Built-in TUN.** A single native Rust userspace TCP/IP stack (CUBIC, Reno and BBR) on macOS, Linux, Windows and
-  Android, beside mixed, HTTP, SOCKS, redirect and TProxy listeners.
-- **Control and embedding API.** JSON-RPC 2.0 with live streams, described by [`schema/api.json`](schema/api.json), and
-  the Clash REST API for dashboards such as metacubexd, zashboard and yacd.
+- **Clash 配置与更严格的处理**：规则、代理组（含 `smart`）、providers、DNS。无法构建或不支持的节点会被
+  隔离并给出结构化警告（`concord -t`），不拖垮整份配置；配置加载失败 fail-closed，不回落直连泄漏。
+- **HTTPS 拦截（MITM）与模块兼容**（mihomo 无）：对指定主机可选 MITM，header/URL/body 改写
+  （`jq` 过滤、Map Local、请求体 mock）、QuickJS 脚本（`http-request`、`http-response`、`rule`、`dns`）、
+  `URL-REGEX`/`USER-AGENT`/`SCRIPT` 规则、REJECT 变体，原生读 Surge `.sgmodule`、Loon 插件、
+  Quantumult X 片段与 Stash `.stoverride`。
+- **协议覆盖与服务端入站**：出站 Shadowsocks、ShadowsocksR、VMess、VLESS+REALITY、Trojan、AnyTLS、
+  Snell（至 v6）、Hysteria、Hysteria2、TUIC、ShadowQUIC、mieru、WireGuard（含 AmneziaWG 选项）、
+  OpenVPN、MASQUE、Tailscale、NaiveProxy、Gost relay、SSH、SOCKS5、HTTP；传输 WebSocket、gRPC、
+  HTTP/2、HTTPUpgrade、xhttp、ShadowTLS、JLS、gost-plugin、sing-mux；支持 ECH 与浏览器 TLS 指纹。
+  同一可执行文件也可跑协议服务端入站（`listeners`：Shadowsocks、VMess、VLESS+Vision、Trojan、AnyTLS、
+  TUIC、Hysteria2+masquerade、ShadowTLS v1–v3、sing-mux、Mux.Cool）。
+- **内置 TUN**：自带 Rust 用户态 TCP/IP 栈（CUBIC/Reno/BBR），macOS/Linux/Windows/Android；
+  另有 mixed、HTTP、SOCKS、redirect、TProxy 监听。
+- **控制与嵌入 API**：JSON-RPC 2.0（含实时流，见 [`schema/api.json`](schema/api.json)）与 Clash REST API
+  （metacubexd、zashboard、yacd 等面板）。
 
-## Performance
+## 性能
 
-| Platform and path | Compared with | Throughput | CPU | Memory | Worst single result |
-|---|---|---|---|---|---|
-| Linux, SOCKS5 port | mihomo | +17% | -25% | -49% | +3.1% CPU, `ss-aes128` upload (tie) |
-| Linux, OpenVPN outbound | mihomo | +51% | -53% | -53% | none behind |
-| Linux, WireGuard outbound | mihomo | +29% | -40% | — | none behind |
-| Linux, TUN, `direct` | `sing-box` | +30% | -12% | -64% | +19.4% CPU, UDP request/response |
-| macOS, SOCKS5 port | mihomo | +11% | -35% | -67% | -7.8% new connections/s, `direct` (not judged) |
-| macOS, TUN | `sing-box` | +2% | -11% | -46% | -4.9% download throughput, Shadowsocks 2022 (tie) |
-| Windows (ARM64 VM), TUN | `sing-box` | +5% | -13% | -67% | +19.6% CPU, SOCKS5 UDP |
-| Android (Snapdragon 888), `direct` | FlClash's mihomo core | — | -45% | -55% | none behind |
-| Android (Snapdragon 888), proxied | FlClash's mihomo core | — | -31% | -49% | none behind |
-| Android (Snapdragon 888), proxied | SFA (`sing-box`) | — | -43% | -45% | none behind |
-| Android emulator | SFA (`sing-box`) | +10% | -15% | -42% | -3.7% upload throughput, MTU 9000 (tie) |
+与 Go 内核 mihomo、`sing-box` 的已发布基准对比、方法与未覆盖项见 [docs/performance.md](docs/performance.md)。
+数字是特定平台/路径的实测，不是所有场景的承诺。
 
-Geometric mean of Concord-to-other ratios over the row's published results, ties and deficits included (the opening
-figures take all rows together, and a memory range counts as its smaller saving); throughput and CPU cover bytes,
-transactions and new connections, CPU is the measured core's own, not the proxy server's, and latency, fairness and the
-phone's link-bound rates are left out. Figures, method and
-[what is not covered yet](docs/performance.md#not-covered-yet): [docs/performance.md](docs/performance.md).
+## 下载（v0.2.0）
 
-## Platforms
+从 [Releases](https://github.com/hxzl666/concord-rust/releases) 下载 `SHA256SUMS` 与对应构建，
+校验 SHA256 一致后再用（Linux/macOS：`shasum -a 256 <file>`；Windows：`Get-FileHash <file> -Algorithm SHA256`）。
 
-| Platform | Architectures | Form |
+| 平台 | 资产 | 说明 |
 |---|---|---|
-| macOS | arm64, x86_64 | Executable `concord` |
-| Linux | arm64, x86_64 | Executable `concord` |
-| Windows | arm64, x86_64 | Executable `concord.exe` |
-| Android | arm64, armv7, x86_64 | Library `libconcord.so` |
+| Linux x86_64 / aarch64 | `concord-v0.2.0-<arch>-unknown-linux-gnu{,.tar.gz}` | glibc 构建 |
+| Linux x86_64 / aarch64 | `concord-v0.2.0-<arch>-unknown-linux-musl{,.tar.gz}` | 静态 musl 构建（OpenWrt profile） |
+| OpenWrt / OpenClash | `clash_meta-aarch64-musl`、`clash_meta-x86_64-musl` | 裸二进制，装到 `/etc/openclash/core/clash_meta` |
+| Windows x86_64 / aarch64 | `concord-v0.2.0-<arch>-pc-windows-msvc{.exe,.zip}` | |
+| macOS x86_64 | `concord-v0.2.0-x86_64-apple-darwin{,.tar.gz}` | macOS 13+；**arm64 资产 v0.2.0 缺失**（CI runner 排队取消） |
 
-## Download And Verify
+二进制未签名，macOS 未公证；浏览器下载的文件需先去隔离：`xattr -d com.apple.quarantine <file>`。
+Linux/macOS 下载后 `chmod +x <file>`。压缩包内含 Tailscale 库时须与可执行文件同目录（会校验其哈希）；
+musl/OpenClash 构建未编入 Tailscale（`tsnet`），`mesh.tailscale` 在路由器上不可用。
+Android `libconcord.so` 由嵌入应用用 NDK 构建，不在 release 资产内。
+各版变更见 [CHANGELOG.md](CHANGELOG.md)。
 
-From [Releases](https://github.com/concord-net/concord/releases), download `SHA256SUMS` and the build for your system
-and CPU (x86_64 or aarch64). Each build comes as the executable on its own, which is all a profile needs unless it
-turns on `mesh.tailscale`, and as an archive that adds the Tailscale library. Linux builds require glibc, and macOS
-builds macOS 13 or later. The binaries are unsigned and macOS builds are not notarized. A rebuild number in the release
-tag uses a dot in the file names: for `v0.1.0+1`, the Linux x86_64 executable is
-`concord-v0.1.0.1-x86_64-unknown-linux-gnu` and its archive `concord-v0.1.0.1-x86_64-unknown-linux-gnu.tar.gz`. The
-Windows executable ends in `.exe` and its archive in `.zip`. [CHANGELOG.md](CHANGELOG.md) lists what each release
-changes.
-
-On Linux or macOS, run `shasum -a 256 <file>` and compare the digest with the line for that filename in `SHA256SUMS`.
-On Windows, use `Get-FileHash <file> -Algorithm SHA256` in PowerShell. Use the file only if the digests match.
-
-On Linux and macOS, make a downloaded executable runnable with `chmod +x <file>`. On macOS, a file downloaded in a
-browser, and anything extracted from such an archive, is quarantined, and Gatekeeper stops the executable when it first
-runs; remove the quarantine before that with `xattr -d com.apple.quarantine <file>`. From the archive, keep the
-Tailscale library beside the executable, which checks the library's hash.
-
-## Build And Run
+## OpenClash 替换 mihomo
 
 ```sh
-git clone https://github.com/concord-net/concord
-cd concord
+# 路由器上（需能访问 GitHub；或先下载脚本拷过去）
+wget -O /tmp/openclash-install.sh https://raw.githubusercontent.com/hxzl666/concord-rust/main/scripts/openclash-install.sh
+sh /tmp/openclash-install.sh
+```
+
+脚本从最新 release 下载 `clash_meta-<arch>-musl`，SHA256 校验、只升不降、备份旧内核、
+`-v` 与 `-t -d /etc/openclash` 验证通过后原子替换并建 `/etc/openclash/clash` 软链接，
+失败/中断自动回滚，**不自动重启 OpenClash**（脚本会打印重启命令）。
+请同时关闭 OpenClash 内置 Meta 内核自动更新，避免被覆盖回 mihomo。
+
+对齐项：`-v` 第 3 字段版本号、`-d/-f/-t`、SIGHUP/SIGTERM、配置被拒 fail-closed、
+PATCH /configs 常用字段、`/version` meta:true、`/group`、cache fakeip/dns/smart flush。
+刻意差异：`/upgrade` 返 403（走安装脚本）、`iptables`/`tun.auto-redirect` 忽略（防火墙归 OpenClash 管）。
+完整差异清单：[docs/OPENCLASH.md](docs/OPENCLASH.md)。
+
+### 未验清单（上生产前必过）
+
+- MT3000（MT7981/512MB）真机矩阵：Redir/TProxy/TUN × fake-ip/redir-host、DNS 劫持与恢复、
+  procd/`pidof clash`、内存峰值与 Flash 占用（aarch64 静态构建约 47 MiB）。
+- OpenClash LuCI 与 metacubexd/zashboard/yacd 面板实操联调。
+- Tailscale（`tsnet`）未编入 musl 构建，路由器上 `mesh.tailscale` 不可用。
+- 72h 长跑；macOS arm64 资产缺失（见上表）。
+
+## 构建与运行
+
+```sh
+git clone https://github.com/hxzl666/concord-rust
+cd concord-rust
 cargo build --release -p concord-desktop
 target/release/concord run -c config.yaml
 ```
 
-| Option | Meaning |
+| 参数 | 含义 |
 |---|---|
-| `-c`, `--config <file>` | The Clash profile to run (default: `config.yaml` in the home directory) |
-| `-d`, `--directory <dir>` | The home directory (default: `~/.config/concord`) |
-| `-h`, `--help` | Print the options |
+| `-c`、`--config <file>` | Clash 配置（默认 home 目录下 `config.yaml`） |
+| `-d`、`--directory <dir>` | home 目录（默认 `~/.config/concord`） |
+| `-t` | 只校验配置并输出 JSON 警告，不运行 |
+| `-h`、`--help` | 帮助 |
 
-To validate a profile without running it and print JSON warnings, run `concord -t -c <file>` (add `--android` to check
-it as the Android build loads it).
+Windows 构建、服务端运行、home 目录、geodata、重载与面板见 [docs/usage.md](docs/usage.md)。
+与 mihomo 的用户可见差异见 [docs/compatibility.md](docs/compatibility.md)。
 
-[docs/usage.md](docs/usage.md) covers building on Windows, running as a server, the home directory, geodata, reloading
-and dashboards.
+## 许可
 
-Applications can also embed Concord, as a child process on desktop or as `libconcord.so` on Android, and drive it
-through the JSON-RPC API. [FlClash](https://github.com/chen08209/FlClash) is built this way.
-
-## Compatibility
-
-[docs/compatibility.md](docs/compatibility.md) lists where Concord differs from mihomo.
-
-## License
-
-GPL-3.0-or-later; see [LICENSE](LICENSE). Code and designs taken from other projects are listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+GPL-3.0-or-later，见 [LICENSE](LICENSE)。取自其他项目的代码与设计见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
