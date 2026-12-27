@@ -18,6 +18,7 @@ dto! {
         pub auto_detect_interface: bool,
         pub dns_hijack: Vec<String>,
         pub mtu: u32,
+        pub strict_route: bool,
     }
 
     /// The general settings in force. `seq` is the last change reflected here and

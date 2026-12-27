@@ -1,0 +1,243 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            musl: true
+            musl_arch: x86_64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            musl: true
+            musl_arch: aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            host: aarch64-apple-darwin
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/go
+        if: ${{ !matrix.musl }}
+      - uses: ./.github/actions/ca-bundle
+
+      - name: Install zigbuild for musl targets
+        if: ${{ matrix.musl }}
+        shell: bash
+        run: |
+          rustup target add "$TARGET"
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          "$RUNNER_TEMP/zig-venv/bin/pip" install --no-cache-dir ziglang==0.17.1 cargo-zigbuild==0.25.1
+          echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install NASM
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: choco install nasm --no-progress -y
+
+      - name: Install LLVM-MinGW for cgo
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          $name = "llvm-mingw-20261202-ucrt-aarch64"
+          $zip = "$env:RUNNER_TEMP\$name.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$name.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'cd0f47fbc4ce22b9b584fc57e0b9a0107fca4230c462c26302415834fa880d0a') {
+            throw "LLVM-MinGW checksum mismatch"
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          "MINGW_BIN=$env:RUNNER_TEMP\$name\bin" >> $env:GITHUB_ENV
+
+      - name: Build native release on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          if ((rustc -vV) -cnotcontains "host: $env:TARGET") { throw "Unexpected Rust host" }
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          if ($arch -eq 'arm64') {
+            $env:Path = "$env:LIBCLANG_PATH;$env:MINGW_BIN;$env:Path"
+            $tools = 'aarch64-w64-mingw32-clang', 'clang-cl', 'ninja'
+          } else {
+            $env:Path = "C:\Program Files\NASM;$env:Path"
+            $tools = 'gcc', 'nasm'
+          }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" $arch && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -LiteralPath "Env:$($Matches[1])" -Value $Matches[2] }
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $link = (Get-Command link.exe).Source
+          if ((Split-Path $link) -ne (Split-Path (Get-Command cl.exe).Source)) { throw "Unexpected linker: $link" }
+          Get-Command ($tools + 'link.exe' + 'cl.exe' + 'cargo' + 'rustc' + 'go') | Select-Object -ExpandProperty Source
+          cargo run --locked -p xtask -- dist --target "$env:TARGET" --out dist
+
+      - name: Build release on Unix
+        if: runner.os != 'Windows' && !matrix.musl
+        shell: bash
+        env:
+          RUST_HOST: ${{ matrix.host || matrix.target }}
+        run: |
+          rustc -vV | tr -d '\r' | grep -Fx "host: $RUST_HOST"
+          cargo run --locked -p xtask -- dist --target "$TARGET" --out dist
+
+      - name: Build static musl release (OpenWrt profile)
+        if: ${{ matrix.musl }}
+        shell: bash
+        env:
+          JEMALLOC_SYS_WITH_LG_PAGE: '12'
+          # tsnet is optional (dlopen-on-demand); skip Go/cgo cross-compile for static musl builds.
+          GO: /nonexistent
+        run: |
+          # Match xtask dist: remap runner paths out of rodata, NDEBUG for C deps.
+          triple=$(echo "$TARGET" | tr '-' '_')
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=$HOME/.cargo=/cargo"
+          export "CFLAGS_${triple}=-ffile-prefix-map=$GITHUB_WORKSPACE=/build -DNDEBUG"
+          export "CXXFLAGS_${triple}=-ffile-prefix-map=$GITHUB_WORKSPACE=/build -DNDEBUG"
+          cargo zigbuild --profile openwrt --locked --target "$TARGET" \
+            -p concord-desktop --features jemalloc
+          bin="target/$TARGET/openwrt/concord"
+          file "$bin"
+          readelf -l "$bin" >/dev/null
+          if readelf -l "$bin" | grep -q INTERP; then
+            echo "Expected statically linked musl binary, found PT_INTERP segment" >&2
+            exit 1
+          fi
+          if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then
+            echo "Expected statically linked musl binary, found DT_NEEDED entries" >&2
+            exit 1
+          fi
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "concord-desktop") | .version')
+          mkdir -p dist
+          cp "$bin" dist/concord
+          jq -n --arg version "$version" --arg target "$TARGET" \
+            '{schema: 1, target: $target, version: $version, core: {file: "concord"}}' > dist/dist.json
+
+      - name: Package
+        shell: bash
+        env:
+          MUSL: ${{ matrix.musl || false }}
+          MUSL_ARCH: ${{ matrix.musl_arch || '' }}
+        run: |
+          version=$(jq -er '.version' dist/dist.json | tr -d '\r')
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            rebuild=${GITHUB_REF_NAME#*+}
+            if [[ "$GITHUB_REF_NAME" != "v$version+"* || ! "$rebuild" =~ ^[0-9]+$ ]]; then
+              echo "Expected tag v$version or v$version+N, got $GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            version+=".$rebuild"
+          fi
+          core=$(jq -er '.core.file' dist/dist.json | tr -d '\r')
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/
+          mkdir archives
+          cd dist
+          asset="../archives/concord-v$version-$TARGET"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m zipfile -c "$asset.zip" ./*
+            cp "$core" "$asset.exe"
+          else
+            COPYFILE_DISABLE=1 tar -czf "$asset.tar.gz" ./*
+            cp "$core" "$asset"
+            if [[ "$MUSL" == true ]]; then
+              cp "$core" "../archives/clash_meta-$MUSL_ARCH-musl"
+            fi
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: archives/*
+          if-no-files-found: error
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+      - name: Generate checksums
+        shell: bash
+        run: |
+          shopt -s nullglob
+          tars=(concord-*.tar.gz)
+          zips=(concord-*.zip)
+          clash_bins=(clash_meta-*-musl)
+          all=(concord-* clash_meta-*-musl)
+          set -- "${tars[@]}" "${tars[@]%.tar.gz}" "${zips[@]}" "${zips[@]/%.zip/.exe}" "${clash_bins[@]}"
+          test "$#" -gt 0
+          test "${#clash_bins[@]}" -gt 0
+          test "$#" -eq "${#all[@]}"
+          for asset in "$@"; do
+            test -f "$asset"
+          done
+          sha256sum "$@" > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: SHA256SUMS
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: checksums
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - name: Create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          tars=(concord-*.tar.gz)
+          zips=(concord-*.zip)
+          clash_bins=(clash_meta-*-musl)
+          all=(concord-* clash_meta-*-musl)
+          set -- "${tars[@]}" "${tars[@]%.tar.gz}" "${zips[@]}" "${zips[@]/%.zip/.exe}" "${clash_bins[@]}"
+          test "$#" -gt 0
+          test "${#clash_bins[@]}" -gt 0
+          test "$#" -eq "${#all[@]}"
+          for asset in "$@"; do
+            test -f "$asset"
+          done
+          sha256sum "$@" | cmp - SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "${GITHUB_REF_NAME%%+*}" --notes "Unsigned binaries. macOS builds are not notarized." \
+            "$@" SHA256SUMS

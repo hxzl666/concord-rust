@@ -476,6 +476,7 @@ pub fn general_state(view: GeneralView) -> GeneralState {
             auto_detect_interface: view.tun.auto_detect_interface,
             dns_hijack: view.tun.dns_hijack,
             mtu: view.tun.mtu,
+            strict_route: view.tun.strict_route,
         },
         selections: view.selections.into_iter().collect(),
         fell_back: view.fell_back,

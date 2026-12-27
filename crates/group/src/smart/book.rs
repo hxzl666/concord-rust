@@ -182,6 +182,11 @@ impl Book {
         self.outbox = Actions::default();
     }
 
+    pub fn clear_defaults(&mut self) {
+        self.default = None;
+        self.runner_up = None;
+    }
+
     pub fn drop_pending(&mut self) {
         self.pending.clear();
     }

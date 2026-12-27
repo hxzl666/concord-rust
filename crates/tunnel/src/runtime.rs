@@ -221,6 +221,9 @@ pub struct LiveOptions {
     pub mode: TunnelMode,
     pub find_process_mode: FindProcessMode,
     pub udp_timeout: Duration,
+    /// The installed profile was rejected, so app traffic is refused while the core's own
+    /// connections keep running on the empty fallback.
+    pub refuse_all: bool,
 }
 
 impl Default for LiveOptions {
@@ -229,6 +232,7 @@ impl Default for LiveOptions {
             mode: TunnelMode::Rule,
             find_process_mode: FindProcessMode::Off,
             udp_timeout: DEFAULT_UDP_TIMEOUT,
+            refuse_all: false,
         }
     }
 }

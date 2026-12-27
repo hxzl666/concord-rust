@@ -40,8 +40,12 @@ pub(crate) async fn handle_redir(
     peer: Peer,
     transparent: &dyn Transparent,
 ) {
-    let Ok(original) = transparent.original_dst(&stream) else {
-        return;
+    let original = match transparent.original_dst(&stream) {
+        Ok(original) => original,
+        Err(err) => {
+            tracing::warn!("redir original_dst failed for {}: {err}", peer.src);
+            return;
+        }
     };
     let meta = ctx.tcp_meta(
         InboundKind::Redir,
@@ -87,5 +91,132 @@ impl Transparent for PlatformTransparent {
 
     fn reply_socket(&self, from: SocketAddr, to: SocketAddr) -> io::Result<std::net::UdpSocket> {
         concord_platform::bind_foreign_udp(from, to)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use concord_common::sync::lock;
+    use concord_common::{BoxStream, FlowHandler, FlowMeta, UdpFlow, UdpPayload, UdpReply};
+    use tokio::net::TcpListener;
+    use tracing::Level;
+
+    use super::*;
+    use crate::ctx::{Shared, Snapshot};
+    use crate::log_capture::EventCapture;
+    use crate::spec::{ListenSpec, Policy};
+
+    struct RecordingHandler {
+        flows: Mutex<Vec<FlowMeta>>,
+    }
+
+    impl FlowHandler for RecordingHandler {
+        fn handle_tcp(&self, meta: FlowMeta, _stream: BoxStream) {
+            lock(&self.flows).push(meta);
+        }
+
+        fn handle_udp(
+            &self,
+            _flow: UdpFlow<'_>,
+            _payload: UdpPayload<'_>,
+            _reply: &Arc<dyn UdpReply>,
+        ) {
+        }
+    }
+
+    struct FixedTransparent {
+        result: Option<SocketAddr>,
+    }
+
+    impl Transparent for FixedTransparent {
+        fn original_dst(&self, _conn: &TcpStream) -> io::Result<SocketAddr> {
+            self.result
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no conntrack entry"))
+        }
+
+        fn make_transparent(&self, _socket: &Socket, _is_v6: bool) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn test_ctx(handler: Arc<dyn FlowHandler>) -> ListenCtx {
+        let policy = Arc::new(Policy::from_spec(&ListenSpec::default()));
+        let shared = Arc::new(Shared::new(Policy::from_spec(&ListenSpec::default())));
+        let snapshot = Arc::new(Snapshot {
+            handler,
+            policy,
+            tls: None,
+        });
+        ListenCtx {
+            shared,
+            snapshot,
+            name: Arc::from("DEFAULT-REDIR"),
+            special: None,
+        }
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test dials its own loopback listener"
+    )]
+    async fn loopback_stream() -> (TcpStream, Peer, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(local), listener.accept());
+        let client = client.unwrap();
+        let (server, src) = accepted.unwrap();
+        (server, Peer { src, local }, client)
+    }
+
+    #[tokio::test]
+    async fn handle_redir_warns_with_peer_and_error_when_original_dst_fails() {
+        let handler = Arc::new(RecordingHandler {
+            flows: Mutex::new(Vec::new()),
+        });
+        let ctx = test_ctx(handler.clone());
+        let (stream, peer, _client) = loopback_stream().await;
+        let transparent = FixedTransparent { result: None };
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(EventCapture(events.clone()));
+        handle_redir(&ctx, stream, peer, &transparent).await;
+
+        assert!(lock(&handler.flows).is_empty());
+        let captured = lock(&events);
+        assert_eq!(captured.len(), 1, "{captured:?}");
+        assert_eq!(captured[0].0, Level::WARN);
+        assert!(
+            captured[0].1.contains(&peer.src.to_string()),
+            "{captured:?}"
+        );
+        assert!(captured[0].1.contains("no conntrack entry"), "{captured:?}");
+    }
+
+    #[tokio::test]
+    async fn handle_redir_hands_off_flow_when_original_dst_succeeds() {
+        let handler = Arc::new(RecordingHandler {
+            flows: Mutex::new(Vec::new()),
+        });
+        let ctx = test_ctx(handler.clone());
+        let (stream, peer, _client) = loopback_stream().await;
+        let original: SocketAddr = "203.0.113.10:443".parse().unwrap();
+        let transparent = FixedTransparent {
+            result: Some(original),
+        };
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(EventCapture(events.clone()));
+        handle_redir(&ctx, stream, peer, &transparent).await;
+
+        assert!(lock(&events).is_empty());
+        let flows = lock(&handler.flows);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].inbound.kind, InboundKind::Redir);
+        assert_eq!(flows[0].inbound.name.as_ref(), "DEFAULT-REDIR");
+        assert_eq!(flows[0].inbound.addr, Some(peer.local));
+        assert_eq!(flows[0].src, peer.src);
+        assert_eq!(flows[0].dst, Address::from(original));
     }
 }

@@ -401,6 +401,18 @@ impl SmartState {
         }
     }
 
+    /// Clears learned smart-group state (per-site memory, per-node failure/latency penalties,
+    /// pending failures, sticky default, and in-flight probes) without triggering probes.
+    pub fn reset_stats(&self) -> Actions {
+        let mut book = lock(&self.book);
+        book.reset();
+        book.clear_defaults();
+        Actions {
+            refresh: true,
+            ..Actions::default()
+        }
+    }
+
     /// How long until the choice a read-only pick without a site makes can change with time alone: the soonest
     /// end of an ejection or dial correction, or the first time decaying penalties change the winner. `None`
     /// when only evidence, a test or a member change can change it.

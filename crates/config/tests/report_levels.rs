@@ -235,11 +235,10 @@ fn tun_address_keys_and_redirect_warn() {
         "tun.inet6-address",
         "tun.loopback-address",
         "tun.auto-redirect",
+        "tun.auto-redirect-input-mark",
+        "tun.iproute2-table-index",
     ] {
         assert_reported(text, Level::Warning, "unsupported_key", path);
-    }
-    for path in ["tun.auto-redirect-input-mark", "tun.iproute2-table-index"] {
-        assert_reported(text, Level::Info, "unsupported_key", path);
     }
 }
 

@@ -429,7 +429,7 @@ impl GeoUpdater {
             return;
         }
         if hours == 0 {
-            tracing::info!("[GEO] Invalid update interval: {hours}");
+            tracing::warn!("[GEO] Invalid update interval: {hours}; auto-update disabled");
             return;
         }
         let stop = lock(&self.stop).child_token();

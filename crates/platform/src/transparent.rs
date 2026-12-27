@@ -16,11 +16,11 @@ pub fn prepare_listener(socket: &Socket, dual_stack: bool) -> io::Result<()> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn make_transparent(socket: &Socket, is_v6: bool) -> io::Result<()> {
+    socket.set_ip_transparent_v4(true)?;
     if is_v6 {
-        socket.set_ip_transparent_v6(true)
-    } else {
-        socket.set_ip_transparent_v4(true)
+        socket.set_ip_transparent_v6(true)?;
     }
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -153,5 +153,22 @@ mod tests {
             assert_eq!(original, addr);
         }
         drop(client);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn make_transparent_handles_ipv4_and_ipv6_sockets() {
+        let assert_ok_or_eperm = |res: io::Result<()>| match res {
+            Ok(()) => {}
+            Err(err) => assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}"),
+        };
+
+        let v4 = Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        assert_ok_or_eperm(make_transparent(&v4, false));
+
+        if let Ok(v6) = Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None) {
+            prepare_listener(&v6, true).unwrap();
+            assert_ok_or_eperm(make_transparent(&v6, true));
+        }
     }
 }

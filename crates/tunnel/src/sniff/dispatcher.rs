@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
@@ -281,7 +282,7 @@ impl QuicPlan {
 }
 
 pub struct Dispatcher {
-    enable: bool,
+    enable: AtomicBool,
     sniffers: Vec<Configured>,
     policy: Arc<Policy>,
     skip_list: Mutex<SkipList>,
@@ -316,7 +317,7 @@ impl Dispatcher {
         }
 
         Dispatcher {
-            enable: config.enable,
+            enable: AtomicBool::new(config.enable),
             sniffers,
             policy: Arc::new(Policy {
                 force_domain: config.force_domain,
@@ -331,7 +332,12 @@ impl Dispatcher {
     }
 
     pub fn enabled(&self) -> bool {
-        self.enable
+        self.enable.load(Ordering::Relaxed)
+    }
+
+    /// Toggles sniffing on the dispatcher already in force, so a patch needs no rebuild.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enable.store(enabled, Ordering::Relaxed);
     }
 
     fn tcp_candidates(&self, dst_port: u16) -> impl Iterator<Item = Candidate<'_>> {

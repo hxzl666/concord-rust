@@ -126,6 +126,11 @@ pub trait Platform: Send + Sync + 'static {
 
     fn system_dns(&self) -> Vec<SocketAddr>;
 
+    /// DNS servers the interface learned over DHCP, when the OS exposes them.
+    fn dhcp_dns(&self, _interface: &str) -> Vec<SocketAddr> {
+        Vec::new()
+    }
+
     fn fd_pressure(&self) -> bool {
         false
     }

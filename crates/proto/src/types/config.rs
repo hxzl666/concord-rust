@@ -174,11 +174,20 @@ dto! {
     }
 
     pub struct TunPatch {
-        pub enable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub enable: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub device: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub auto_route: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub auto_detect_interface: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub dns_hijack: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub mtu: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub strict_route: Option<bool>,
     }
 
     /// Which browser origins may call the external controller. An absent field takes mihomo's
@@ -242,6 +251,30 @@ dto! {
         pub geo_update_interval: Option<i64>,
         #[serde(default)]
         pub geox_url: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub global_ua: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub routing_mark: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub keep_alive_idle: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub keep_alive_interval: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub disable_keep_alive: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub interface_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub sniffing: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub socks_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub redir_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub tproxy_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub skip_auth_prefixes: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub options: Option<Options>,
     }

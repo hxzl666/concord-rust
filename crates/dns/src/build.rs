@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use concord_common::DnsMode;
@@ -9,6 +9,7 @@ use concord_config::dns::{
     DnsConfig, EnhancedMode, FakeIpFilterMode, PolicyEntry, PolicyKey, Upstream, UpstreamScheme,
 };
 use concord_config::hosts::HostsConfig;
+use concord_platform::Platform;
 
 use crate::client::{ClientRef, DisableTypes, EcsClient, Params, RcodeClient, host_port};
 use crate::dialer::{BoundListener, Connector, Shared, Via};
@@ -23,7 +24,7 @@ use crate::hosts::Hosts;
 use crate::matchers::{CidrSet, FilterRule, GeoFallback, Skipper, domain_matchers};
 use crate::plain::{PlainClient, Transport};
 use crate::resolver::{Group, GroupParts, PolicyItem};
-use crate::system::{SystemClient, SystemServers};
+use crate::system::{DhcpClient, SystemClient, SystemServers};
 use crate::trie::{DomainSet, DomainTrie};
 use crate::{DnsError, DomainMatch, IpMatch, RuleEnv};
 
@@ -45,6 +46,8 @@ fn unbuilt(scheme: &str, up: &Upstream, err: std::io::Error) -> DnsError {
 
 struct Builder<'a> {
     shared: Arc<Shared>,
+    platform: Arc<dyn Platform>,
+    system: Arc<SystemServers>,
     system_client: ClientRef,
     rules: &'a dyn RuleEnv,
     raw: HashMap<String, ClientRef>,
@@ -64,10 +67,15 @@ impl<'a> Builder<'a> {
                 .filter_map(|text| text.parse::<SocketAddr>().ok())
                 .collect()
         };
-        let system_client: ClientRef =
-            Arc::new(SystemClient::new(system, Arc::clone(&shared), default_ns));
+        let system_client: ClientRef = Arc::new(SystemClient::new(
+            Arc::clone(&system),
+            Arc::clone(&shared),
+            default_ns,
+        ));
         Self {
             shared,
+            platform: deps.platform.clone(),
+            system,
             system_client: Arc::clone(&system_client),
             rules: deps.rules.as_ref(),
             raw: HashMap::new(),
@@ -148,7 +156,13 @@ impl<'a> Builder<'a> {
                     Arc::new(DohClient::new(target, connector, &params).map_err(failed)?)
                 }
             }
-            UpstreamScheme::System | UpstreamScheme::Dhcp(_) => Arc::clone(&self.system_client),
+            UpstreamScheme::System => Arc::clone(&self.system_client),
+            UpstreamScheme::Dhcp(interface) => Arc::new(DhcpClient::new(
+                Arc::clone(&self.platform),
+                Arc::clone(&self.system),
+                interface.clone(),
+                Arc::clone(&self.shared),
+            )),
             UpstreamScheme::Rcode(code) => Arc::new(RcodeClient::new(rcode_of(*code), &up.host)),
             UpstreamScheme::Quic => Arc::new(
                 DoqClient::new(up.host.clone(), up.port, connector, &params)
@@ -206,12 +220,44 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Keeps a reference to `RuleEnv` when the GeoIP database is not yet loaded at build time, so
+/// installing the database later activates `fallback-filter.geoip` without rebuilding the resolver.
+struct LazyGeoFallback {
+    rules: Arc<dyn RuleEnv>,
+    code: String,
+    loaded: OnceLock<GeoFallback>,
+}
+
+impl LazyGeoFallback {
+    fn new(rules: Arc<dyn RuleEnv>, code: &str) -> Self {
+        LazyGeoFallback {
+            rules,
+            code: code.to_string(),
+            loaded: OnceLock::new(),
+        }
+    }
+}
+
+impl IpMatch for LazyGeoFallback {
+    fn matches(&self, ip: IpAddr) -> bool {
+        if let Some(filter) = self.loaded.get() {
+            return filter.matches(ip);
+        }
+        let Ok(lookup) = self.rules.geoip() else {
+            return false;
+        };
+        self.loaded
+            .get_or_init(|| GeoFallback::new(lookup, &self.code))
+            .matches(ip)
+    }
+}
+
 struct Filters {
     domain: Vec<Arc<dyn DomainMatch>>,
     ip: Vec<Arc<dyn IpMatch>>,
 }
 
-fn fallback_filters(config: &DnsConfig, rules: &dyn RuleEnv) -> Result<Filters, DnsError> {
+fn fallback_filters(config: &DnsConfig, rules: &Arc<dyn RuleEnv>) -> Result<Filters, DnsError> {
     let mut filters = Filters {
         domain: Vec::new(),
         ip: Vec::new(),
@@ -225,12 +271,25 @@ fn fallback_filters(config: &DnsConfig, rules: &dyn RuleEnv) -> Result<Filters, 
             "DNS fallback-filter.geoip is on without a geoip-code; the GeoIP filter is skipped"
         );
     } else if source.geoip {
-        let lookup = rules.geoip().map_err(|err| {
-            DnsError::rule(format!("load GeoIP dns fallback filter error, {err}"), err)
-        })?;
-        filters
-            .ip
-            .push(Arc::new(GeoFallback::new(lookup, &source.geoip_code)));
+        match rules.geoip() {
+            Ok(lookup) => filters
+                .ip
+                .push(Arc::new(GeoFallback::new(lookup, &source.geoip_code))),
+            // The default filter applies to every profile with a fallback server, so a missing
+            // or invalid database must not reject the profile; keep a lazy handle so loading the
+            // database later activates the filter without a reload.
+            Err(err) => {
+                tracing::error!(
+                    "DNS fallback-filter.geoip is inactive until a GeoIP database is loaded: {err}; \
+                     until then, answers from nameserver will not fall back based on GeoIP \
+                     (other fallback filters still apply)"
+                );
+                filters.ip.push(Arc::new(LazyGeoFallback::new(
+                    Arc::clone(rules),
+                    &source.geoip_code,
+                )));
+            }
+        }
     }
     if !source.ipcidr.is_empty() {
         filters
@@ -414,7 +473,7 @@ impl Resolver {
         let main_policy =
             builder.policy(&config.nameserver_policy, respect, "dns.nameserver-policy")?;
         let fallback = builder.clients(&config.fallback, respect)?;
-        let filters = fallback_filters(config, deps.rules.as_ref())?;
+        let filters = fallback_filters(config, &deps.rules)?;
         let main = Group::new(
             parts(
                 main_clients,
@@ -476,5 +535,69 @@ impl Resolver {
                 .get_or_init(|| (bound, Arc::downgrade(&resolver)));
         }
         Ok(resolver)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::{GeoIpLookup, RuleError};
+
+    struct StubGeoIp;
+
+    impl GeoIpLookup for StubGeoIp {
+        fn country_codes(&self, ip: IpAddr) -> Vec<String> {
+            if ip == "1.2.3.4".parse::<IpAddr>().unwrap() {
+                vec!["CN".into()]
+            } else {
+                vec!["US".into()]
+            }
+        }
+    }
+
+    struct ToggleRules {
+        ready: AtomicBool,
+    }
+
+    impl RuleEnv for ToggleRules {
+        fn geosite(&self, name: &str) -> Result<Arc<dyn DomainMatch>, RuleError> {
+            Err(name.into())
+        }
+
+        fn domain_rule_set(&self, name: &str) -> Result<Arc<dyn DomainMatch>, RuleError> {
+            Err(name.into())
+        }
+
+        fn geoip(&self) -> Result<Arc<dyn GeoIpLookup>, RuleError> {
+            if self.ready.load(Ordering::Acquire) {
+                Ok(Arc::new(StubGeoIp))
+            } else {
+                Err("mmdb not loaded yet".into())
+            }
+        }
+
+        fn ip_rule_set(&self, name: &str) -> Result<Arc<dyn IpMatch>, RuleError> {
+            Err(name.into())
+        }
+    }
+
+    #[test]
+    fn lazy_geo_fallback_activates_once_geoip_becomes_available() {
+        let rules = Arc::new(ToggleRules {
+            ready: AtomicBool::new(false),
+        });
+        let env: Arc<dyn RuleEnv> = rules.clone();
+        let filter = LazyGeoFallback::new(env, "CN");
+        let cn: IpAddr = "1.2.3.4".parse().unwrap();
+        let foreign: IpAddr = "8.8.8.8".parse().unwrap();
+
+        assert!(!filter.matches(cn));
+        assert!(!filter.matches(foreign));
+
+        rules.ready.store(true, Ordering::Release);
+        assert!(!filter.matches(cn));
+        assert!(filter.matches(foreign));
     }
 }

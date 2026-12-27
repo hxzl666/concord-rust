@@ -292,7 +292,15 @@ mod tests {
             .iter()
             .map(|entry| entry["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["1", "2", "10", "100"]);
+        assert_eq!(
+            ids,
+            [
+                "00000000-0000-4000-8000-000100000000",
+                "00000000-0000-4000-8000-000200000000",
+                "00000000-0000-4000-8000-000a00000000",
+                "00000000-0000-4000-8000-006400000000",
+            ]
+        );
         assert_eq!(value["uploadTotal"], 100);
         assert_eq!(value["downloadTotal"], 200);
         assert_eq!(value["memory"], 4096);

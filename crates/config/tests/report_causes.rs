@@ -137,9 +137,12 @@ fn every_cause_warns_only_where_mihomo_does_what_was_asked() {
 
 #[test]
 fn each_tun_key_warns_where_mihomo_reads_it() {
-    let table: [(&[Platform], &[&str]); 3] = [
+    let table: [(&[Platform], &[&str]); 4] = [
         (DESKTOP, &["inet6-address", "loopback-address"]),
         (EVERYWHERE, &["auto-redirect", "endpoint-independent-nat"]),
+        // `auto-route` defaults on, so a custom table index is read past on Linux;
+        // the redirect mark is only read with `auto-redirect`, which this profile lacks.
+        (LINUX, &["iproute2-table-index"]),
         (
             NOWHERE,
             &[
@@ -147,7 +150,6 @@ fn each_tun_key_warns_where_mihomo_reads_it() {
                 "exclude-package",
                 "include-android-user",
                 "auto-redirect-input-mark",
-                "iproute2-table-index",
             ],
         ),
     ];

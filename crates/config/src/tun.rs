@@ -96,6 +96,20 @@ fn ignored(key: &str, value: &Value, tun: &TunConfig, raw: &RawConfig) -> Notice
             Kind::Warn(Cause::TunUnsupported),
             "tun.auto-redirect is not supported by Concord and is ignored; under OpenClash keep tun.auto-route: false and let OpenClash manage firewall rules",
         ),
+        "auto-redirect-input-mark"
+        | "auto-redirect-output-mark"
+        | "auto-redirect-iproute2-fallback-rule-index"
+            if redirect =>
+        {
+            (
+                Kind::Warn(Cause::TunCapture),
+                "key is not supported by this core and is ignored; custom auto-redirect firewall marks and fallback iproute2 rules are not applied",
+            )
+        }
+        "iproute2-table-index" | "iproute2-rule-index" if tun.auto_route => (
+            Kind::Warn(Cause::TunCapture),
+            "key is not supported by this core and is ignored; custom iproute2 routing table and policy rule indices are not applied",
+        ),
         "endpoint-independent-nat" if !value.is_boolean() => invalid,
         "endpoint-independent-nat" if value == &Value::Bool(true) => (
             Kind::Warn(Cause::TunUnsupported),
@@ -113,6 +127,9 @@ fn ignored(key: &str, value: &Value, tun: &TunConfig, raw: &RawConfig) -> Notice
                 invalid
             } else if matches!(key, "route-address-set" | "route-exclude-address-set") && !redirect
             {
+                // mihomo/sing-tun only wires `route-address-set` and `route-exclude-address-set`
+                // into nftables when both `auto-route` and `auto-redirect` are enabled; otherwise
+                // mihomo ignores them too, so keep them at Info when `!redirect`.
                 (info, IGNORED)
             } else {
                 capture
@@ -169,7 +186,15 @@ impl TunConfig {
 mod tests {
     use super::*;
     use crate::keys::tun_defaults;
+    use crate::report::{Level, Platform, Warning};
     use serde_json::json;
+
+    fn tun_warnings(yaml: &str, platform: Platform) -> Vec<Warning> {
+        let raw = crate::raw::parse_raw_str(yaml).unwrap();
+        let mut report = LoadReport::default();
+        load(&raw, &mut report).unwrap();
+        report.read(platform)
+    }
 
     #[test]
     fn the_defaults_route_and_hijack_dns() {
@@ -209,5 +234,103 @@ mod tests {
             ["10.0.0.0/8", "0.0.0.0/1", "::/1"]
         );
         assert_eq!(text(&tun.route_exclude_address), ["192.168.0.0/16"]);
+    }
+
+    #[test]
+    fn route_address_sets_warn_only_when_auto_route_and_auto_redirect_are_enabled() {
+        let active = tun_warnings(
+            "tun:\n  enable: true\n  auto-route: true\n  auto-redirect: true\n  route-address-set: [cn]\n  route-exclude-address-set: [private]\n",
+            Platform::Linux,
+        );
+        for path in ["tun.route-address-set", "tun.route-exclude-address-set"] {
+            let notice = active
+                .iter()
+                .find(|w| w.path() == path)
+                .unwrap_or_else(|| panic!("missing notice for {path}: {active:?}"));
+            assert_eq!(notice.level(), Level::Warning, "{notice:?}");
+            assert_eq!(notice.code(), "unsupported_key");
+            assert!(
+                notice.message().contains("captures other traffic"),
+                "{notice:?}"
+            );
+        }
+
+        for yaml in [
+            "tun:\n  enable: true\n  auto-route: true\n  auto-redirect: false\n  route-address-set: [cn]\n  route-exclude-address-set: [private]\n",
+            "tun:\n  enable: true\n  auto-route: false\n  auto-redirect: true\n  route-address-set: [cn]\n  route-exclude-address-set: [private]\n",
+            "tun:\n  enable: true\n  auto-route: false\n  route-address-set: [cn]\n  route-exclude-address-set: [private]\n",
+        ] {
+            let reported = tun_warnings(yaml, Platform::Linux);
+            for path in ["tun.route-address-set", "tun.route-exclude-address-set"] {
+                let notice = reported
+                    .iter()
+                    .find(|w| w.path() == path)
+                    .unwrap_or_else(|| panic!("missing notice for {path}: {reported:?}"));
+                assert_eq!(notice.level(), Level::Info, "{yaml}\n{notice:?}");
+                assert_eq!(notice.code(), "unsupported_key");
+            }
+        }
+    }
+
+    #[test]
+    fn redirect_marks_and_iproute2_indices_warn_when_active() {
+        let redirect_keys = [
+            "tun.auto-redirect-input-mark",
+            "tun.auto-redirect-output-mark",
+            "tun.auto-redirect-iproute2-fallback-rule-index",
+        ];
+        let iproute2_keys = ["tun.iproute2-table-index", "tun.iproute2-rule-index"];
+
+        let all_active = tun_warnings(
+            "tun:\n  enable: true\n  auto-route: true\n  auto-redirect: true\n  auto-redirect-input-mark: 8227\n  auto-redirect-output-mark: 8228\n  auto-redirect-iproute2-fallback-rule-index: 9001\n  iproute2-table-index: 2022\n  iproute2-rule-index: 9000\n",
+            Platform::Linux,
+        );
+        for path in redirect_keys.into_iter().chain(iproute2_keys) {
+            let notice = all_active
+                .iter()
+                .find(|w| w.path() == path)
+                .unwrap_or_else(|| panic!("missing notice for {path}: {all_active:?}"));
+            assert_eq!(notice.level(), Level::Warning, "{notice:?}");
+            assert_eq!(notice.code(), "unsupported_key");
+            assert!(
+                notice.message().contains("captures other traffic"),
+                "{notice:?}"
+            );
+        }
+
+        let auto_route_only = tun_warnings(
+            "tun:\n  enable: true\n  auto-route: true\n  auto-redirect: false\n  auto-redirect-input-mark: 8227\n  auto-redirect-output-mark: 8228\n  auto-redirect-iproute2-fallback-rule-index: 9001\n  iproute2-table-index: 2022\n  iproute2-rule-index: 9000\n",
+            Platform::Linux,
+        );
+        for path in iproute2_keys {
+            let notice = auto_route_only
+                .iter()
+                .find(|w| w.path() == path)
+                .unwrap_or_else(|| panic!("missing notice for {path}: {auto_route_only:?}"));
+            assert_eq!(notice.level(), Level::Warning, "{notice:?}");
+            assert_eq!(notice.code(), "unsupported_key");
+            assert!(notice.message().contains("iproute2"), "{notice:?}");
+        }
+        for path in redirect_keys {
+            let notice = auto_route_only
+                .iter()
+                .find(|w| w.path() == path)
+                .unwrap_or_else(|| panic!("missing notice for {path}: {auto_route_only:?}"));
+            assert_eq!(notice.level(), Level::Info, "{notice:?}");
+            assert_eq!(notice.code(), "unsupported_key");
+        }
+
+        let inactive = tun_warnings(
+            "tun:\n  enable: true\n  auto-route: false\n  auto-redirect: true\n  auto-redirect-input-mark: 8227\n  auto-redirect-output-mark: 8228\n  auto-redirect-iproute2-fallback-rule-index: 9001\n  iproute2-table-index: 2022\n  iproute2-rule-index: 9000\n",
+            Platform::Linux,
+        );
+        for path in redirect_keys.into_iter().chain(iproute2_keys) {
+            let notice = inactive
+                .iter()
+                .find(|w| w.path() == path)
+                .unwrap_or_else(|| panic!("missing notice for {path}: {inactive:?}"));
+            assert_eq!(notice.level(), Level::Info, "{notice:?}");
+            assert_eq!(notice.code(), "unsupported_key");
+        }
     }
 }

@@ -542,8 +542,8 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
             report.warn(
                 Cause::DhcpAsSystem,
                 key,
-                "a dhcp:// upstream is treated as system://: no DHCP client runs and its \
-                 servers are not bound to the interface",
+                "a dhcp:// upstream reads the interface's DHCP-learned servers from the OS: no \
+                 DHCP exchange runs and the servers are not bound to the interface",
             );
         }
     }
@@ -1263,11 +1263,11 @@ proxy-groups:
             [
                 (
                     "dns.nameserver",
-                    "a dhcp:// upstream is treated as system://: no DHCP client runs and its servers are not bound to the interface"
+                    "a dhcp:// upstream reads the interface's DHCP-learned servers from the OS: no DHCP exchange runs and the servers are not bound to the interface"
                 ),
                 (
                     "dns.fallback",
-                    "a dhcp:// upstream is treated as system://: no DHCP client runs and its servers are not bound to the interface"
+                    "a dhcp:// upstream reads the interface's DHCP-learned servers from the OS: no DHCP exchange runs and the servers are not bound to the interface"
                 ),
             ]
         );

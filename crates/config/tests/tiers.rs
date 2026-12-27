@@ -153,7 +153,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ),
     (
         "dns.fallback-filter.geoip",
-        "dns: {fallback: [\"8.8.4.4\"], fallback-filter: {geoip: true}}",
+        "dns: {fallback: [\"8.8.4.4\"], fallback-filter: {geoip: false}}",
     ),
     (
         "dns.fallback-filter.geoip-code",

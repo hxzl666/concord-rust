@@ -118,6 +118,10 @@ impl Control {
         Ok(Empty {})
     }
 
+    pub fn flush_smart_cache(&self) {
+        self.engine.flush_smart_cache();
+    }
+
     pub(super) async fn dns_query(
         &self,
         params: DnsQueryParams,

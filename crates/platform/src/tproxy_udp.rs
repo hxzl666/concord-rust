@@ -308,6 +308,7 @@ mod linux {
 
                 let tx6_sock = Socket::new(Domain::IPV6, Type::DGRAM, None).unwrap();
                 let tclass: libc::c_int = 34 << 2;
+                // SAFETY: pointer and length describe `tclass`; the descriptor belongs to `tx6_sock`.
                 let rc = unsafe {
                     libc::setsockopt(
                         tx6_sock.as_raw_fd(),
@@ -325,6 +326,22 @@ mod linux {
                 let (len6, dscp6) = recv_dscp(&rx_v6, &mut buf).unwrap();
                 assert_eq!(&buf[..len6], b"hello-v6");
                 assert_eq!(dscp6, 34, "IPv6 DSCP must be extracted from IPV6_TCLASS");
+            }
+        }
+
+        #[test]
+        fn prepare_tproxy_udp_accepts_ipv4_and_dual_stack_ipv6_sockets() {
+            let assert_ok_or_eperm = |res: io::Result<()>| match res {
+                Ok(()) => {}
+                Err(err) => assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}"),
+            };
+
+            let v4 = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+            assert_ok_or_eperm(crate::prepare_tproxy_udp(&v4, false));
+
+            if let Ok(v6) = Socket::new(Domain::IPV6, Type::DGRAM, None) {
+                v6.set_only_v6(false).unwrap();
+                assert_ok_or_eperm(crate::prepare_tproxy_udp(&v6, true));
             }
         }
     }

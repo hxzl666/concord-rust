@@ -37,7 +37,7 @@ members = [
 exclude = ["vendor/boring", "vendor/cpufeatures", "vendor/gotatun", "vendor/h3", "vendor/h3-quinn", "vendor/h2", "vendor/mio", "vendor/quinn", "vendor/quinn-proto", "vendor/rustls", "vendor/shadowsocks", "vendor/tokio", "vendor/tun-rs"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -227,6 +227,14 @@ lto = "fat"
 codegen-units = 1
 panic = "unwind"
 strip = true
+
+# OpenWrt/musl router builds (e.g. GL-MT3000): fat LTO over BoringSSL and aws-lc
+# needs >5 GiB in the final rustc, which small builders do not have. Thin LTO
+# with more codegen units keeps the size profile and links in far less memory.
+[profile.openwrt]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
 
 # hysteria2 upload used about 10% less CPU with the runtime at 3 (Linux arm64, 4 builds); no size change.
 [profile.release.package.tokio]

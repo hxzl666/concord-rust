@@ -495,6 +495,39 @@ async fn a_profile_that_fails_to_build_is_not_saved_as_the_working_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejected_profile_fallback_refuses_app_traffic_and_a_patch_keeps_it_refused() {
+    let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    let rejected = engine
+        .setup(SetupRequest {
+            source: ProfileSource::Text(UNBUILDABLE.into()),
+            ..setup_request()
+        })
+        .await;
+    assert!(
+        matches!(rejected, Err(Failure::ConfigRejected { .. })),
+        "{rejected:?}"
+    );
+    assert!(engine.shared.tunnel.live().refuse_all);
+
+    let port = port_to_bind_later();
+    engine
+        .update(UpdateRequest {
+            mode: Some(concord_common::TunnelMode::Direct),
+            mixed_port: Some(port),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let live = engine.shared.tunnel.live();
+    assert!(
+        live.refuse_all,
+        "patching mode and mixed-port reopened app traffic"
+    );
+    assert_eq!(live.mode, concord_common::TunnelMode::Direct);
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_profile_that_fails_to_build_leaves_geo_urls_user_agent_and_trust_in_force() {
     let (engine, _, home) = running(
         "global-ua: in-force\ngeox-url:\n  mmdb: http://a.test/country.mmdb\nrules:\n  - MATCH,DIRECT\n",

@@ -791,6 +791,12 @@ impl Engine {
         }
     }
 
+    pub fn flush_smart_cache(&self) {
+        if let Some(outbounds) = self.outbounds() {
+            outbounds.flush_smart();
+        }
+    }
+
     /// A DNS connection opened over the network the device left may stay open and never answer,
     /// so the upstream connections go with the cached answers.
     pub fn network_changed(&self) {

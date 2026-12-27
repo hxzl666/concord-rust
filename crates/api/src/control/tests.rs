@@ -294,3 +294,47 @@ async fn v6_controller_overrides_and_inline_profile_survive_reload() {
     control.shutdown().await;
     embedded_ctrl.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_patch_rejects_non_positive_and_overflow_geo_update_interval() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.yaml"),
+        "mixed-port: 0\ngeo-update-interval: 24\nrules:\n  - MATCH,DIRECT\n",
+    )
+    .unwrap();
+    let control = embedded();
+    init(&control, home.path()).await;
+    control
+        .config_apply_as(Origin::Host, ConfigApplyParams::default())
+        .await
+        .unwrap();
+
+    for bad in [0, -1, -10, i64::from(u32::MAX) + 1] {
+        let err = control
+            .config_patch(ConfigPatchParams {
+                geo_update_interval: Some(bad),
+                ..ConfigPatchParams::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.data.kind(), "invalid_params", "bad={bad} err={err:?}");
+        assert_eq!(
+            control.config_general(Empty {}).await.unwrap().geo_update_interval,
+            24
+        );
+    }
+
+    control
+        .config_patch(ConfigPatchParams {
+            geo_update_interval: Some(6),
+            ..ConfigPatchParams::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        control.config_general(Empty {}).await.unwrap().geo_update_interval,
+        6
+    );
+    control.shutdown().await;
+}

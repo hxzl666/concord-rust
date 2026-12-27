@@ -188,6 +188,14 @@ impl Outbounds {
         }
     }
 
+    pub fn flush_smart(&self) {
+        for group in &self.groups {
+            if let Some(owner) = group.smart() {
+                run(group, owner.state().reset_stats());
+            }
+        }
+    }
+
     pub fn smart_retryable(err: &io::Error) -> bool {
         matches!(
             fail_kind(err),

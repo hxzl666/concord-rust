@@ -60,8 +60,8 @@
     ],
     "fallback": null,
     "fallback-filter": {
-      "geoip": false,
-      "geoip-code": "",
+      "geoip": true,
+      "geoip-code": "CN",
       "ipcidr": [],
       "domain": null,
       "geosite": []
@@ -75,6 +75,8 @@
     "fake-ip-filter": [
       "dns.msftncsi.com",
       "www.msftncsi.com",
+      "dns.msftnsci.com",
+      "www.msftnsci.com",
       "www.msftconnecttest.com"
     ],
     "fake-ip-filter-mode": "blacklist",

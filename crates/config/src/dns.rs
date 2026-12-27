@@ -72,7 +72,8 @@ impl Upstream {
     }
 
     pub fn is_pure_ip(&self) -> bool {
-        matches!(self.scheme, UpstreamScheme::System) || self.host.parse::<IpAddr>().is_ok()
+        matches!(self.scheme, UpstreamScheme::System | UpstreamScheme::Dhcp(_))
+            || self.host.parse::<IpAddr>().is_ok()
     }
 }
 
@@ -613,8 +614,8 @@ impl DnsConfig {
         Ok((self.fake_ip_range, v6))
     }
 
-    /// The keys that hold a `dhcp://` upstream. The core runs it as `system://`, so the interface
-    /// is not bound.
+    /// The keys that hold a `dhcp://` upstream. The core reads the interface's DHCP-learned
+    /// servers from the OS, without a DHCP exchange or binding the socket to the interface.
     pub fn dhcp_keys(&self) -> Vec<&'static str> {
         let lists: [(&'static str, &[Upstream]); 5] = [
             ("dns.nameserver", &self.nameserver),
@@ -828,6 +829,33 @@ mod tests {
         assert_eq!(dns.nameserver[1].port, 853);
         assert_eq!(dns.default_nameserver.len(), 4);
         assert_eq!(dns.fake_ip_range, IpCidr::parse("198.18.0.1/16"));
+    }
+
+    #[test]
+    fn fallback_filter_defaults_follow_mihomo_but_an_explicit_choice_wins() {
+        let dns = dns_with(json!({"fallback": ["8.8.4.4"]})).unwrap();
+        assert!(dns.fallback_filter.geoip);
+        assert_eq!(dns.fallback_filter.geoip_code, "CN");
+        assert_eq!(
+            dns.fake_ip_filter
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "dns.msftncsi.com",
+                "www.msftncsi.com",
+                "dns.msftnsci.com",
+                "www.msftnsci.com",
+                "www.msftconnecttest.com",
+            ]
+        );
+        let dns = dns_with(json!({
+            "fallback": ["8.8.4.4"],
+            "fallback-filter": {"geoip": false, "geoip-code": ""}
+        }))
+        .unwrap();
+        assert!(!dns.fallback_filter.geoip);
+        assert_eq!(dns.fallback_filter.geoip_code, "");
     }
 
     #[test]
@@ -1049,5 +1077,21 @@ mod tests {
                 .message()
                 .contains("only domain-based rules allowed")
         );
+    }
+
+    #[test]
+    fn default_nameserver_accepts_dhcp_interface_and_system() {
+        let up = parse_upstream("dhcp://wan").unwrap();
+        assert!(up.is_pure_ip());
+        let dns = dns_with(json!({
+            "default-nameserver": ["dhcp://wan", "dhcp://system", "system://", "1.1.1.1"]
+        }))
+        .unwrap();
+        assert_eq!(dns.default_nameserver.len(), 3);
+        assert_eq!(
+            dns.default_nameserver[0].scheme,
+            UpstreamScheme::Dhcp("wan".into())
+        );
+        assert_eq!(dns.dhcp_keys(), vec!["dns.default-nameserver"]);
     }
 }

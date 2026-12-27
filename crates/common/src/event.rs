@@ -161,6 +161,8 @@ pub struct TunView {
     pub auto_detect_interface: bool,
     pub dns_hijack: Vec<String>,
     pub mtu: u32,
+    /// Whether DNS interception guards outside the TUN device are blocked, as mihomo's `strict-route`.
+    pub strict_route: bool,
 }
 
 /// The general settings in force; `seq` is the last change they reflect.

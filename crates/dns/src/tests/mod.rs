@@ -5,7 +5,7 @@ pub(super) mod scripts;
 mod shared_dial;
 pub(super) mod support;
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -832,6 +832,131 @@ async fn a_geoip_fallback_filter_without_a_code_is_skipped() {
     assert_eq!(
         lookup_v4(&resolver, "fb.test").await.unwrap(),
         vec![ip("240.0.0.1")]
+    );
+}
+
+#[tokio::test]
+async fn a_geoip_fallback_filter_whose_database_cannot_load_is_skipped() {
+    let main = serve_udp(answer_with(Ipv4Addr::new(240, 0, 0, 1)), Duration::ZERO).await;
+    let fallback = serve_udp(answer_with(Ipv4Addr::new(10, 8, 0, 9)), Duration::ZERO).await;
+    let mut cfg = config(&[main.udp_url()]);
+    cfg.fallback = vec![up(&fallback.udp_url())];
+    cfg.fallback_filter.geoip = true;
+    cfg.fallback_filter.geoip_code = "CN".into();
+    let (resolver, _) = build(&cfg);
+    assert_eq!(
+        lookup_v4(&resolver, "fb.test").await.unwrap(),
+        vec![ip("240.0.0.1")]
+    );
+}
+
+struct DhcpPlatform {
+    dhcp: Vec<SocketAddr>,
+    system: Vec<SocketAddr>,
+}
+
+#[async_trait::async_trait]
+impl concord_platform::Platform for DhcpPlatform {
+    fn protect(&self, _socket: concord_common::RawSocket) -> bool {
+        true
+    }
+
+    async fn find_owner(
+        &self,
+        _flow: &concord_common::FlowKey,
+    ) -> Option<concord_common::ProcessInfo> {
+        None
+    }
+
+    fn default_interface(&self) -> Option<concord_platform::InterfaceInfo> {
+        None
+    }
+
+    fn system_dns(&self) -> Vec<SocketAddr> {
+        self.system.clone()
+    }
+
+    fn dhcp_dns(&self, interface: &str) -> Vec<SocketAddr> {
+        if interface == "wan" {
+            self.dhcp.clone()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn dhcp_platform(
+    dhcp: Vec<SocketAddr>,
+    system: Vec<SocketAddr>,
+) -> Arc<dyn concord_platform::Platform> {
+    Arc::new(DhcpPlatform { dhcp, system })
+}
+
+fn dhcp_client(
+    platform: Arc<dyn concord_platform::Platform>,
+    interface: &str,
+) -> crate::system::DhcpClient {
+    let sink = Arc::new(Sink::default());
+    let resolver_deps = deps(&sink);
+    let shared = Arc::new(crate::dialer::Shared::of(&resolver_deps));
+    let system = Arc::new(crate::system::SystemServers::new(platform.clone()));
+    crate::system::DhcpClient::new(platform, system, interface.to_string(), shared)
+}
+
+fn build_with_platform(
+    config: &concord_config::dns::DnsConfig,
+    platform: Arc<dyn concord_platform::Platform>,
+) -> Arc<crate::Resolver> {
+    let sink = Arc::new(Sink::default());
+    let mut resolver_deps = deps(&sink);
+    resolver_deps.sockets = Arc::new(concord_net::Sockets::new(platform.clone()));
+    resolver_deps.platform = platform;
+    crate::Resolver::new(config, &HostsConfig::default(), resolver_deps).unwrap()
+}
+
+#[tokio::test]
+async fn dhcp_upstream_uses_platform_dhcp_servers() {
+    let server = serve_udp(answer_with(Ipv4Addr::new(10, 0, 44, 1)), Duration::ZERO).await;
+    let platform = dhcp_platform(vec![server.addr], vec!["127.0.0.1:53".parse().unwrap()]);
+    let resolver = build_with_platform(&config(&["dhcp://wan".into()]), platform);
+    assert_eq!(
+        lookup_v4(&resolver, "dhcp.test").await.unwrap(),
+        vec![ip("10.0.44.1")]
+    );
+    assert_eq!(server.hits(), 1);
+}
+
+#[tokio::test]
+async fn dhcp_upstream_falls_back_to_system_servers_that_are_not_loopback() {
+    use crate::client::Client;
+    let platform = dhcp_platform(
+        Vec::new(),
+        vec![
+            "127.0.0.1:53".parse().unwrap(),
+            "8.8.8.8:53".parse().unwrap(),
+        ],
+    );
+    let client = dhcp_client(platform, "wan");
+    assert_eq!(client.address(), "dhcp(wan)(udp://8.8.8.8:53)");
+}
+
+#[tokio::test]
+async fn dhcp_upstream_with_no_usable_server_errors_clearly() {
+    use crate::client::Client;
+    let platform = dhcp_platform(
+        Vec::new(),
+        vec!["127.0.0.1:53".parse().unwrap(), "[::1]:53".parse().unwrap()],
+    );
+    let client = dhcp_client(platform, "wan");
+    let query = crate::msg::build_query("dhcp.test", RecordType::A).unwrap();
+    let err = client
+        .exchange(&query, crate::dialer::Cx::new(Initiator::App))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("no DHCP DNS servers for interface wan"),
+        "{err}"
     );
 }
 

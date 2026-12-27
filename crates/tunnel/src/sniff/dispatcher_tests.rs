@@ -745,6 +745,10 @@ fn sniffers_are_ordered_tls_http_quic_with_default_ports() {
     );
     assert!(dispatcher.enabled());
     assert!(!plain().enabled());
+    dispatcher.set_enabled(false);
+    assert!(!dispatcher.enabled());
+    dispatcher.set_enabled(true);
+    assert!(dispatcher.enabled());
 }
 
 #[test]

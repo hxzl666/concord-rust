@@ -160,10 +160,16 @@ impl Outbounds {
 
     /// `config.update` changes these without a rebuild; a dial under way keeps
     /// what it started with.
-    pub fn set_dial_flags(&self, tcp_concurrent: bool, ipv6: bool) {
+    pub fn set_dial_flags(
+        &self,
+        tcp_concurrent: bool,
+        ipv6: bool,
+        sock_opts: concord_common::SockOpts,
+    ) {
         let mut env = (*self.env.load_full()).clone();
         env.tcp_concurrent = tcp_concurrent;
         env.ipv6 = ipv6;
+        env.sock_opts = sock_opts;
         self.env.store(Arc::new(env));
     }
 

@@ -33,6 +33,7 @@ pub(crate) struct TunnelFetcher {
 }
 
 /// What a download presents: a config's `global-ua` and the trust its custom certificates make.
+#[derive(Clone)]
 pub(crate) struct Identity {
     pub user_agent: String,
     pub trust: Arc<TrustStore>,

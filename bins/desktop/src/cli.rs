@@ -1,0 +1,800 @@
+//! Unified Mihomo-compatible CLI parser and mode dispatcher for `concord`.
+//!
+//! Accepts Go `flag`-style flags (`-flag val`, `-flag=val`, `--flag val`, `--flag=val`) in any
+//! order, preserves embedded host IPC mode (`concord <port|socket-path>`), 0-arg `"Arguments error"`,
+//! and legacy Concord subcommand/flags (`run`, `-c`, `--config`, `--directory`, `--android`,
+//! `--json`, `--memory-*`).
+
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use concord_api::ControllerOverrides;
+
+use crate::{check, standalone};
+
+const BASE64_INDIFFERENT: GeneralPurpose = GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+pub const USAGE: &str = "\
+Usage: concord [run] [options]
+       concord -t [options]
+       concord -v | -h
+
+Mihomo-compatible options:
+  -d, --directory <dir>          Home directory for working config, geo data and caches
+                                 [env: CLASH_HOME_DIR, default: ~/.config/concord]
+  -f, -c, --config <file>        Clash profile YAML file to load or test
+                                 [env: CLASH_CONFIG_FILE, default: <dir>/config.yaml]
+  -config <base64>               Base64-encoded inline Clash profile (single-dash only)
+                                 [env: CLASH_CONFIG_STRING]
+  -age-secret-key <key>          Age secret key to decrypt an age-encrypted profile
+  -ext-ctl <addr>                Override external-controller TCP listen address
+                                 [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER]
+  -ext-ui <dir>                  Override external-ui dashboard directory
+                                 [env: CLASH_OVERRIDE_EXTERNAL_UI]
+  -secret <secret>               Override external controller API secret
+                                 [env: CLASH_OVERRIDE_SECRET]
+  -ext-ctl-unix <path>           [unsupported] Unix socket controller (TCP -ext-ctl only)
+                                 [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX]
+  -ext-ctl-tls <addr>            [unsupported] TLS controller (plain TCP -ext-ctl only)
+                                 [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS]
+  -ext-ctl-pipe <name>           [unsupported] Named pipe controller (TCP -ext-ctl only)
+                                 [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE]
+  -m                             [inert] Accepted with warning; native geo databases always used
+  -t                             Test configuration file(s) and exit (0 = ok, 1 = failed)
+  -v, --version                  Print Mihomo-compatible version string and exit
+  -h, -help, --help              Print this help and exit
+
+Legacy Concord options:
+      --android                  (-t only) Check profile as the Android build loads it
+      --json                     (-t only) Emit JSON instead of Mihomo-compatible text
+      --memory-watchdog          Enable the process memory watchdog (Available mode)
+      --memory-limit <bytes>     Enable the watchdog with a process memory limit in bytes
+      --memory-safety-margin <b> Safety margin in bytes for the memory watchdog
+      --memory-report-only       Log memory pressure without closing connections
+
+Environment variables (CLI flags always take precedence):
+  CLASH_HOME_DIR, CLASH_CONFIG_FILE, CLASH_CONFIG_STRING,
+  CLASH_OVERRIDE_EXTERNAL_CONTROLLER, CLASH_OVERRIDE_EXTERNAL_UI,
+  CLASH_OVERRIDE_SECRET, CLASH_OVERRIDE_EXTERNAL_CONTROLLER_{UNIX,TLS,PIPE},
+  CONCORD_FAKE_VERSION
+
+The source profile is read in place and not overwritten; SIGHUP re-reads it.
+";
+
+/// Environment variable defaults captured once so unit tests can inject deterministic values
+/// without mutating process-global state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvDefaults {
+    pub home_dir: Option<String>,
+    pub config_file: Option<String>,
+    pub config_string: Option<String>,
+    pub override_ext_ui: Option<String>,
+    pub override_ext_ctl: Option<String>,
+    pub override_secret: Option<String>,
+    pub override_ext_ctl_unix: Option<String>,
+    pub override_ext_ctl_tls: Option<String>,
+    pub override_ext_ctl_pipe: Option<String>,
+    pub fake_version: Option<String>,
+    pub user_home: Option<PathBuf>,
+}
+
+impl EnvDefaults {
+    pub fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    pub fn from_lookup(mut get: impl FnMut(&str) -> Option<String>) -> Self {
+        let non_empty = |val: Option<String>| val.filter(|s| !s.is_empty());
+        let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        Self {
+            home_dir: non_empty(get("CLASH_HOME_DIR")),
+            config_file: non_empty(get("CLASH_CONFIG_FILE")),
+            config_string: non_empty(get("CLASH_CONFIG_STRING")),
+            override_ext_ui: non_empty(get("CLASH_OVERRIDE_EXTERNAL_UI")),
+            override_ext_ctl: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER")),
+            override_secret: non_empty(get("CLASH_OVERRIDE_SECRET")),
+            override_ext_ctl_unix: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX")),
+            override_ext_ctl_tls: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS")),
+            override_ext_ctl_pipe: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE")),
+            fake_version: non_empty(get("CONCORD_FAKE_VERSION")),
+            user_home: non_empty(get(home_var)).map(PathBuf::from),
+        }
+    }
+
+    pub fn has_clash_profile_env(&self) -> bool {
+        self.home_dir.is_some() || self.config_file.is_some() || self.config_string.is_some()
+    }
+
+    pub fn default_home(&self) -> Option<PathBuf> {
+        self.user_home
+            .as_ref()
+            .map(|h| h.join(".config").join("concord"))
+    }
+}
+
+/// Top-level entry point dispatch result.
+#[derive(Debug, PartialEq)]
+pub enum Dispatch {
+    /// Zero arguments and no `CLASH_*` profile env vars -> `"Arguments error"`, exit 1.
+    NoArgs,
+    /// Host IPC mode (`concord <port|socket-path>` with stdin session token).
+    Embedded { address: String },
+    /// Standalone CLI action (`-h`, `-v`, `-t`, or run).
+    Cli(Action),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Help,
+    Version(String),
+    Check(check::Options),
+    Run(standalone::Options),
+    /// Honest fail-fast for explicitly unsupported Mihomo runtime options (e.g. `-ext-ctl-unix`).
+    Unsupported(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileInput {
+    File(PathBuf),
+    InlineBase64(String),
+    DefaultHomeConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliWarning {
+    pub flag: &'static str,
+    pub message: &'static str,
+}
+
+pub const WARN_GEODATA_MODE: CliWarning = CliWarning {
+    flag: "-m",
+    message: "geodata-mode has no effect in Concord; native geo databases are always used",
+};
+
+const UNSUPPORTED_EXT_CTL_UNIX_MSG: &str =
+    "not supported by Concord (only TCP -ext-ctl is implemented)";
+const UNSUPPORTED_EXT_CTL_TLS_MSG: &str =
+    "not supported by Concord (only plain TCP -ext-ctl is implemented)";
+const UNSUPPORTED_EXT_CTL_PIPE_MSG: &str =
+    "not supported by Concord (only TCP -ext-ctl is implemented)";
+
+pub fn version_line(env: &EnvDefaults) -> String {
+    let pkg = env!("CARGO_PKG_VERSION");
+    let ver = env
+        .fake_version
+        .clone()
+        .unwrap_or_else(|| format!("v1.19.0-concord-{pkg}"));
+    let os = std::env::consts::OS;
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        "arm" => "armv7",
+        other => other,
+    };
+    format!("Mihomo Meta {ver} {os} {arch} (concord v{pkg})")
+}
+
+pub fn decode_base64_config(raw: &str) -> Result<Vec<u8>, String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Err("the profile is empty".to_owned());
+    }
+    let bytes = BASE64_INDIFFERENT
+        .decode(cleaned.as_bytes())
+        .map_err(|err| format!("invalid base64 config: {err}"))?;
+    if bytes.is_empty() {
+        return Err("the profile is empty".to_owned());
+    }
+    Ok(bytes)
+}
+
+/// Decides between no-args error, embedded host IPC mode, and unified CLI mode.
+pub fn dispatch(argv: Vec<String>, env: &EnvDefaults) -> Result<Dispatch, String> {
+    let Some(first) = argv.first() else {
+        if env.has_clash_profile_env() {
+            return parse_cli(std::iter::empty(), env).map(Dispatch::Cli);
+        }
+        return Ok(Dispatch::NoArgs);
+    };
+    if first == "run" {
+        return parse_cli(argv.into_iter().skip(1), env).map(Dispatch::Cli);
+    }
+    if first.starts_with('-') {
+        return parse_cli(argv.into_iter(), env).map(Dispatch::Cli);
+    }
+    Ok(Dispatch::Embedded {
+        address: first.clone(),
+    })
+}
+
+/// Parses unified Mihomo + legacy Concord flags (after any leading `run` has been stripped).
+pub fn parse_cli(
+    args: impl IntoIterator<Item = String>,
+    env: &EnvDefaults,
+) -> Result<Action, String> {
+    let mut home_cli: Option<String> = None;
+    let mut file_cli: Option<String> = None;
+    let mut inline_cli: Option<String> = None;
+    let mut age_secret_key: Option<String> = None;
+    let mut ext_ui_cli: Option<String> = None;
+    let mut ext_ctl_cli: Option<String> = None;
+    let mut secret_cli: Option<String> = None;
+    let mut ext_ctl_unix_cli: Option<String> = None;
+    let mut ext_ctl_tls_cli: Option<String> = None;
+    let mut ext_ctl_pipe_cli: Option<String> = None;
+
+    let mut test = false;
+    let mut version = false;
+    let mut help = false;
+    let mut geodata_mode = false;
+    let mut android = false;
+    let mut json = false;
+    let mut memory_watchdog: Option<bool> = None;
+    let mut memory_report_only: Option<bool> = None;
+    let mut memory_limit: Option<u64> = None;
+    let mut memory_safety_margin: Option<u64> = None;
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            if let Some(pos) = iter.next() {
+                return Err(format!("unexpected argument: {pos}"));
+            }
+            break;
+        }
+        if !arg.starts_with('-') {
+            return Err(format!("unexpected argument: {arg}"));
+        }
+        if arg == "-" {
+            return Err("flag provided but not defined: -".to_owned());
+        }
+
+        let (flag_token, eq_val) = match arg.split_once('=') {
+            Some((flag, val)) => (flag, Some(val)),
+            None => (arg.as_str(), None),
+        };
+
+        match flag_token {
+            "-d" | "--d" | "-directory" | "--directory" => {
+                home_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-f" | "--f" | "-c" | "--c" | "--config" => {
+                file_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-config" => {
+                inline_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-age-secret-key" | "--age-secret-key" => {
+                age_secret_key = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-ext-ui" | "--ext-ui" => {
+                ext_ui_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-ext-ctl" | "--ext-ctl" => {
+                ext_ctl_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-secret" | "--secret" => {
+                secret_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-ext-ctl-unix" | "--ext-ctl-unix" => {
+                ext_ctl_unix_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-ext-ctl-tls" | "--ext-ctl-tls" => {
+                ext_ctl_tls_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-ext-ctl-pipe" | "--ext-ctl-pipe" => {
+                ext_ctl_pipe_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+            }
+            "-t" | "--t" => {
+                test = parse_go_bool(flag_token, eq_val)?;
+            }
+            "-v" | "--v" | "-version" | "--version" => {
+                version = parse_go_bool(flag_token, eq_val)?;
+            }
+            "-h" | "--h" | "-help" | "--help" => {
+                help = parse_go_bool(flag_token, eq_val)?;
+            }
+            "-m" | "--m" => {
+                geodata_mode = parse_go_bool(flag_token, eq_val)?;
+            }
+            "-android" | "--android" => {
+                android = parse_go_bool(flag_token, eq_val)?;
+            }
+            "-json" | "--json" => {
+                json = parse_go_bool(flag_token, eq_val)?;
+            }
+            "-memory-watchdog" | "--memory-watchdog" => {
+                memory_watchdog = Some(parse_go_bool(flag_token, eq_val)?);
+            }
+            "-memory-report-only" | "--memory-report-only" => {
+                memory_report_only = Some(parse_go_bool(flag_token, eq_val)?);
+            }
+            "-memory-limit" | "--memory-limit" => {
+                let raw = take_value(flag_token, eq_val, &mut iter)?;
+                let bytes = raw.parse::<u64>().map_err(|_| {
+                    format!("invalid value \"{raw}\" for flag {flag_token}: invalid byte count")
+                })?;
+                memory_limit = Some(bytes);
+            }
+            "-memory-safety-margin" | "--memory-safety-margin" => {
+                let raw = take_value(flag_token, eq_val, &mut iter)?;
+                let bytes = raw.parse::<u64>().map_err(|_| {
+                    format!("invalid value \"{raw}\" for flag {flag_token}: invalid byte count")
+                })?;
+                memory_safety_margin = Some(bytes);
+            }
+            _ => return Err(format!("flag provided but not defined: {flag_token}")),
+        }
+    }
+
+    // Strict mode precedence: Help > Check > Version > Run.
+    if help {
+        return Ok(Action::Help);
+    }
+
+    let resolved_home = home_cli
+        .or_else(|| env.home_dir.clone())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let ext_ui = ext_ui_cli
+        .or_else(|| env.override_ext_ui.clone())
+        .filter(|s| !s.is_empty());
+    let ext_ctl = ext_ctl_cli
+        .or_else(|| env.override_ext_ctl.clone())
+        .filter(|s| !s.is_empty());
+    let secret = secret_cli
+        .or_else(|| env.override_secret.clone())
+        .filter(|s| !s.is_empty());
+    let ext_ctl_unix = ext_ctl_unix_cli
+        .or_else(|| env.override_ext_ctl_unix.clone())
+        .filter(|s| !s.is_empty());
+    let ext_ctl_tls = ext_ctl_tls_cli
+        .or_else(|| env.override_ext_ctl_tls.clone())
+        .filter(|s| !s.is_empty());
+    let ext_ctl_pipe = ext_ctl_pipe_cli
+        .or_else(|| env.override_ext_ctl_pipe.clone())
+        .filter(|s| !s.is_empty());
+    let age_secret_key = age_secret_key.filter(|s| !s.is_empty());
+
+    if test {
+        let mut cli_warnings = Vec::new();
+        if geodata_mode {
+            cli_warnings.push(WARN_GEODATA_MODE);
+        }
+        if ext_ctl_unix.is_some() {
+            cli_warnings.push(CliWarning {
+                flag: "-ext-ctl-unix",
+                message: UNSUPPORTED_EXT_CTL_UNIX_MSG,
+            });
+        }
+        if ext_ctl_tls.is_some() {
+            cli_warnings.push(CliWarning {
+                flag: "-ext-ctl-tls",
+                message: UNSUPPORTED_EXT_CTL_TLS_MSG,
+            });
+        }
+        if ext_ctl_pipe.is_some() {
+            cli_warnings.push(CliWarning {
+                flag: "-ext-ctl-pipe",
+                message: UNSUPPORTED_EXT_CTL_PIPE_MSG,
+            });
+        }
+
+        let source = if let Some(b64) = inline_cli {
+            check::CheckSource::InlineBase64(b64)
+        } else if let Some(path) = file_cli.filter(|s| !s.is_empty()) {
+            check::CheckSource::File(path)
+        } else if let Some(b64) = env.config_string.clone() {
+            check::CheckSource::InlineBase64(b64)
+        } else if let Some(path) = env.config_file.clone() {
+            check::CheckSource::File(path)
+        } else if let Some(ref home) = resolved_home {
+            check::CheckSource::File(home.join("config.yaml").to_string_lossy().into_owned())
+        } else {
+            return Err(
+                "-t requires a config file (-f/-c/-config) or home directory (-d)".to_owned(),
+            );
+        };
+
+        return Ok(Action::Check(check::Options {
+            source,
+            home: resolved_home,
+            android,
+            json,
+            age_secret_key,
+            ext_ui,
+            cli_warnings,
+        }));
+    }
+
+    if version {
+        return Ok(Action::Version(version_line(env)));
+    }
+
+    if android {
+        return Err("--android requires -t".to_owned());
+    }
+    if json {
+        return Err("--json requires -t".to_owned());
+    }
+
+    if ext_ctl_unix.is_some() {
+        return Ok(Action::Unsupported(format!(
+            "-ext-ctl-unix is {UNSUPPORTED_EXT_CTL_UNIX_MSG}"
+        )));
+    }
+    if ext_ctl_tls.is_some() {
+        return Ok(Action::Unsupported(format!(
+            "-ext-ctl-tls is {UNSUPPORTED_EXT_CTL_TLS_MSG}"
+        )));
+    }
+    if ext_ctl_pipe.is_some() {
+        return Ok(Action::Unsupported(format!(
+            "-ext-ctl-pipe is {UNSUPPORTED_EXT_CTL_PIPE_MSG}"
+        )));
+    }
+
+    let home = match resolved_home {
+        Some(home) => home,
+        None => env
+            .default_home()
+            .ok_or_else(|| "no home directory is known; pass -d".to_owned())?,
+    };
+
+    let profile = if let Some(b64) = inline_cli {
+        ProfileInput::InlineBase64(b64)
+    } else if let Some(path) = file_cli.filter(|s| !s.is_empty()) {
+        ProfileInput::File(PathBuf::from(path))
+    } else if let Some(b64) = env.config_string.clone() {
+        ProfileInput::InlineBase64(b64)
+    } else if let Some(path) = env.config_file.clone() {
+        ProfileInput::File(PathBuf::from(path))
+    } else {
+        ProfileInput::DefaultHomeConfig
+    };
+
+    Ok(Action::Run(standalone::Options {
+        profile,
+        home,
+        age_secret_key,
+        controller_overrides: ControllerOverrides {
+            address: ext_ctl,
+            secret,
+            external_ui: ext_ui,
+        },
+        geodata_mode,
+        memory_watchdog,
+        memory_limit,
+        memory_safety_margin,
+        memory_report_only,
+    }))
+}
+
+fn take_value(
+    flag_token: &str,
+    eq_val: Option<&str>,
+    iter: &mut impl Iterator<Item = String>,
+) -> Result<String, String> {
+    match eq_val {
+        Some(v) => Ok(v.to_owned()),
+        None => iter
+            .next()
+            .ok_or_else(|| format!("flag needs an argument: {flag_token}")),
+    }
+}
+
+fn parse_go_bool(flag_token: &str, eq_val: Option<&str>) -> Result<bool, String> {
+    let Some(raw) = eq_val else {
+        return Ok(true);
+    };
+    match raw {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
+        _ => Err(format!(
+            "invalid boolean value \"{raw}\" for {flag_token}: parse error"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn base_env() -> EnvDefaults {
+        EnvDefaults {
+            user_home: Some(PathBuf::from("/home/tester")),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mode_disambiguation_preserves_zero_arg_embedded_and_cli() {
+        let env = base_env();
+        assert_eq!(dispatch(vec_s(&[]), &env), Ok(Dispatch::NoArgs));
+        assert_eq!(
+            dispatch(vec_s(&["12345"]), &env),
+            Ok(Dispatch::Embedded {
+                address: "12345".into()
+            })
+        );
+        assert_eq!(
+            dispatch(vec_s(&["/tmp/core.sock"]), &env),
+            Ok(Dispatch::Embedded {
+                address: "/tmp/core.sock".into()
+            })
+        );
+        assert_eq!(
+            dispatch(vec_s(&[r"\\.\pipe\concord"]), &env),
+            Ok(Dispatch::Embedded {
+                address: r"\\.\pipe\concord".into()
+            })
+        );
+
+        let mut env_with_home = base_env();
+        env_with_home.home_dir = Some("/etc/openclash".into());
+        match dispatch(vec_s(&[]), &env_with_home) {
+            Ok(Dispatch::Cli(Action::Run(opts))) => {
+                assert_eq!(opts.home, PathBuf::from("/etc/openclash"));
+                assert_eq!(opts.profile, ProfileInput::DefaultHomeConfig);
+            }
+            other => panic!("expected Run from CLASH_HOME_DIR, got {other:?}"),
+        }
+
+        // Lone '-' is a CLI error, never embedded IPC.
+        let err = dispatch(vec_s(&["-"]), &env).unwrap_err();
+        assert_eq!(err, "flag provided but not defined: -");
+    }
+
+    #[test]
+    fn check_mode_accepts_all_mihomo_orders_and_equals_forms() {
+        let env = base_env();
+        for argv in [
+            vec_s(&["-t", "-d", "/etc/openclash", "-f", "/etc/openclash/a.yaml"]),
+            vec_s(&["-d", "/etc/openclash", "-f", "/etc/openclash/a.yaml", "-t"]),
+            vec_s(&["-d=/etc/openclash", "-f=/etc/openclash/a.yaml", "-t=true"]),
+            vec_s(&["--d=/etc/openclash", "--f=/etc/openclash/a.yaml", "--t=1"]),
+            vec_s(&[
+                "run",
+                "-d",
+                "/etc/openclash",
+                "-c",
+                "/etc/openclash/a.yaml",
+                "-t=TRUE",
+            ]),
+        ] {
+            match dispatch(argv, &env) {
+                Ok(Dispatch::Cli(Action::Check(opts))) => {
+                    assert_eq!(
+                        opts.source,
+                        check::CheckSource::File("/etc/openclash/a.yaml".into())
+                    );
+                    assert_eq!(opts.home, Some(PathBuf::from("/etc/openclash")));
+                }
+                other => panic!("expected Check, got {other:?}"),
+            }
+        }
+
+        // Default <home>/config.yaml when only -d is given.
+        match dispatch(vec_s(&["-t", "-d", "/etc/openclash"]), &env) {
+            Ok(Dispatch::Cli(Action::Check(opts))) => {
+                assert_eq!(
+                    opts.source,
+                    check::CheckSource::File("/etc/openclash/config.yaml".into())
+                );
+            }
+            other => panic!("expected default config.yaml, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn single_dash_config_is_base64_and_double_dash_config_is_file() {
+        let env = base_env();
+        // Base64 value with trailing '=' padding preserved via split_once('=').
+        match dispatch(vec_s(&["-t", "-config=bW9kZTogcnVsZQo="]), &env) {
+            Ok(Dispatch::Cli(Action::Check(opts))) => {
+                assert_eq!(
+                    opts.source,
+                    check::CheckSource::InlineBase64("bW9kZTogcnVsZQo=".into())
+                );
+            }
+            other => panic!("expected InlineBase64, got {other:?}"),
+        }
+
+        match dispatch(vec_s(&["-t", "--config", "/tmp/cfg.yaml"]), &env) {
+            Ok(Dispatch::Cli(Action::Check(opts))) => {
+                assert_eq!(
+                    opts.source,
+                    check::CheckSource::File("/tmp/cfg.yaml".into())
+                );
+            }
+            other => panic!("expected File for --config, got {other:?}"),
+        }
+
+        // Secret containing '=' is preserved.
+        match dispatch(vec_s(&["-d", "/tmp/h", "-secret=a=b=c"]), &env) {
+            Ok(Dispatch::Cli(Action::Run(opts))) => {
+                assert_eq!(opts.controller_overrides.secret.as_deref(), Some("a=b=c"));
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn go_bool_parsing_and_repeated_flags_last_wins() {
+        let env = base_env();
+        // -t then -t=false => Run mode.
+        match dispatch(vec_s(&["-t", "-d", "/tmp/h", "-t=false"]), &env) {
+            Ok(Dispatch::Cli(Action::Run(opts))) => {
+                assert_eq!(opts.home, PathBuf::from("/tmp/h"));
+            }
+            other => panic!("expected Run after -t=false, got {other:?}"),
+        }
+        // Invalid bool names flag and value.
+        let err = dispatch(vec_s(&["-t=maybe"]), &env).unwrap_err();
+        assert_eq!(err, "invalid boolean value \"maybe\" for -t: parse error");
+        let err = dispatch(vec_s(&["-m=2"]), &env).unwrap_err();
+        assert_eq!(err, "invalid boolean value \"2\" for -m: parse error");
+    }
+
+    #[test]
+    fn mode_precedence_and_version_format() {
+        let env = base_env();
+        assert_eq!(
+            dispatch(vec_s(&["-t", "-v", "-h"]), &env),
+            Ok(Dispatch::Cli(Action::Help))
+        );
+        match dispatch(vec_s(&["-t", "-v", "-f", "a.yaml"]), &env) {
+            Ok(Dispatch::Cli(Action::Check(_))) => {}
+            other => panic!("expected Check to beat Version, got {other:?}"),
+        }
+        match dispatch(vec_s(&["-d", "/tmp/h", "-v"]), &env) {
+            Ok(Dispatch::Cli(Action::Version(line))) => {
+                assert!(line.starts_with("Mihomo Meta v1.19.0-concord-"));
+                let field3 = line.split_whitespace().nth(2);
+                assert_eq!(field3, Some("v1.19.0-concord-0.2.0"));
+            }
+            other => panic!("expected Version, got {other:?}"),
+        }
+
+        let mut fake = base_env();
+        fake.fake_version = Some("v1.20.0-test".into());
+        match dispatch(vec_s(&["--version"]), &fake) {
+            Ok(Dispatch::Cli(Action::Version(line))) => {
+                assert_eq!(line.split_whitespace().nth(2), Some("v1.20.0-test"));
+            }
+            other => panic!("expected fake Version, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn env_defaults_and_cli_precedence() {
+        let env = EnvDefaults::from_lookup(|k| match k {
+            "HOME" => Some("/home/u".into()),
+            "CLASH_HOME_DIR" => Some("/env/home".into()),
+            "CLASH_CONFIG_FILE" => Some("/env/cfg.yaml".into()),
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER" => Some("127.0.0.1:9091".into()),
+            "CLASH_OVERRIDE_EXTERNAL_UI" => Some("/env/ui".into()),
+            "CLASH_OVERRIDE_SECRET" => Some("envsec".into()),
+            _ => None,
+        });
+
+        match dispatch(
+            vec_s(&["-ext-ctl", "127.0.0.1:9092", "-secret", "clisec"]),
+            &env,
+        ) {
+            Ok(Dispatch::Cli(Action::Run(opts))) => {
+                assert_eq!(opts.home, PathBuf::from("/env/home"));
+                assert_eq!(
+                    opts.profile,
+                    ProfileInput::File(PathBuf::from("/env/cfg.yaml"))
+                );
+                assert_eq!(
+                    opts.controller_overrides.address.as_deref(),
+                    Some("127.0.0.1:9092")
+                );
+                assert_eq!(opts.controller_overrides.secret.as_deref(), Some("clisec"));
+                assert_eq!(
+                    opts.controller_overrides.external_ui.as_deref(),
+                    Some("/env/ui")
+                );
+            }
+            other => panic!("expected Run with CLI winning over env, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unsupported_transports_warn_in_check_and_fail_fast_in_run() {
+        let env = base_env();
+        match dispatch(
+            vec_s(&["-t", "-f", "a.yaml", "-ext-ctl-unix", "/tmp/c.sock", "-m"]),
+            &env,
+        ) {
+            Ok(Dispatch::Cli(Action::Check(opts))) => {
+                assert_eq!(opts.cli_warnings.len(), 2);
+                assert_eq!(opts.cli_warnings[0].flag, "-m");
+                assert_eq!(opts.cli_warnings[1].flag, "-ext-ctl-unix");
+            }
+            other => panic!("expected Check with warnings, got {other:?}"),
+        }
+
+        for (flag, val) in [
+            ("-ext-ctl-unix", "/tmp/c.sock"),
+            ("-ext-ctl-tls", "127.0.0.1:9443"),
+            ("-ext-ctl-pipe", r"\\.\pipe\clash"),
+        ] {
+            match dispatch(vec_s(&["-d", "/tmp/h", flag, val]), &env) {
+                Ok(Dispatch::Cli(Action::Unsupported(msg))) => {
+                    assert!(msg.contains(flag), "msg={msg}");
+                }
+                other => panic!("expected Unsupported for {flag}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn error_messages_match_go_flag_style() {
+        let env = base_env();
+        assert_eq!(
+            dispatch(vec_s(&["-t", "-z"]), &env).unwrap_err(),
+            "flag provided but not defined: -z"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["--bogus"]), &env).unwrap_err(),
+            "flag provided but not defined: --bogus"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-t", "-f"]), &env).unwrap_err(),
+            "flag needs an argument: -f"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-d"]), &env).unwrap_err(),
+            "flag needs an argument: -d"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-d", "/tmp/h", "--memory-limit", "abc"]), &env).unwrap_err(),
+            "invalid value \"abc\" for flag --memory-limit: invalid byte count"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-d", "/tmp/h", "extra"]), &env).unwrap_err(),
+            "unexpected argument: extra"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-d", "/tmp/h", "--", "extra"]), &env).unwrap_err(),
+            "unexpected argument: extra"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-d", "/tmp/h", "--android"]), &env).unwrap_err(),
+            "--android requires -t"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-d", "/tmp/h", "--json"]), &env).unwrap_err(),
+            "--json requires -t"
+        );
+        assert_eq!(
+            dispatch(vec_s(&["-t"]), &env).unwrap_err(),
+            "-t requires a config file (-f/-c/-config) or home directory (-d)"
+        );
+    }
+
+    #[test]
+    fn base64_decoding_handles_padded_unpadded_whitespace_and_invalid() {
+        assert_eq!(
+            decode_base64_config("bW9kZTogcnVsZQo=").unwrap(),
+            b"mode: rule\n"
+        );
+        assert_eq!(
+            decode_base64_config("  bW9kZTogcnVsZQo \n").unwrap(),
+            b"mode: rule\n"
+        );
+        assert!(decode_base64_config("!!!not-base64!!!").is_err());
+        assert!(decode_base64_config("   ").is_err());
+    }
+}

@@ -325,9 +325,13 @@ impl Engine {
         });
         let request = UpdateRequest {
             tun: Some(TunPatch {
-                enable: true,
+                enable: Some(true),
                 device,
                 auto_route: None,
+                auto_detect_interface: None,
+                dns_hijack: None,
+                mtu: None,
+                strict_route: None,
             }),
             ..UpdateRequest::default()
         };
@@ -343,9 +347,13 @@ impl Engine {
     pub async fn disable_tun(self: &Arc<Self>) -> Result<(), Failure> {
         self.update(UpdateRequest {
             tun: Some(TunPatch {
-                enable: false,
+                enable: Some(false),
                 device: None,
                 auto_route: None,
+                auto_detect_interface: None,
+                dns_hijack: None,
+                mtu: None,
+                strict_route: None,
             }),
             ..UpdateRequest::default()
         })

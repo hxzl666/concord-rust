@@ -59,6 +59,10 @@ impl Platform for NativePlatform {
         netinfo::system_dns()
     }
 
+    fn dhcp_dns(&self, interface: &str) -> Vec<SocketAddr> {
+        netinfo::dhcp_dns(interface)
+    }
+
     fn is_local_ip(&self, ip: IpAddr) -> bool {
         self.tables().is_local_ip(ip)
     }

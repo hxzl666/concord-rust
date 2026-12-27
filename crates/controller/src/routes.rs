@@ -59,7 +59,7 @@ impl Routes {
             (_, ["configs", ..]) => self.configs(request, &method, &path[1..]).await,
             (_, ["proxies", rest @ ..]) => self.proxies(request, &method, rest).await,
             (&Method::GET, ["group", rest @ ..]) => self.groups(request, rest).await,
-            (&Method::GET, ["rules"]) => self.rules(),
+            (&Method::GET, ["rules"]) => self.rules(&request),
             (&Method::PATCH, ["rules", "disable"]) => self.disable_rules(request).await,
             (_, ["connections", rest @ ..]) => self.connections(request, &method, rest).await,
             (_, ["providers", "proxies", rest @ ..]) => {
@@ -74,6 +74,10 @@ impl Routes {
             }
             (&Method::POST, ["cache", "dns", "flush"]) => {
                 let _ = self.control.dns_clear_cache(Empty {}).await;
+                empty(StatusCode::NO_CONTENT)
+            }
+            (&Method::POST, ["cache", "smart", "flush"]) => {
+                self.control.flush_smart_cache();
                 empty(StatusCode::NO_CONTENT)
             }
             (&Method::GET, ["dns", "query"]) => self.dns_query(&request).await,
@@ -91,7 +95,7 @@ impl Routes {
             (&Method::POST, ["restart"]) => self.restart().await,
             (&Method::POST, ["upgrade"]) => error(
                 StatusCode::FORBIDDEN,
-                "core self-upgrade is disabled in Concord OpenClash; manage updates via /etc/openclash/concord-deploy/",
+                "core self-upgrade is disabled in Concord OpenClash; manage updates via scripts/openclash-install.sh",
             ),
             (&Method::POST, ["upgrade", "ui"]) => error(
                 StatusCode::FORBIDDEN,
@@ -110,7 +114,7 @@ impl Routes {
                 | ["group", _]
                 | ["group", _, "delay"]
                 | ["rules", "disable"]
-                | ["cache", "fakeip" | "dns", "flush"]
+                | ["cache", "fakeip" | "dns" | "smart", "flush"]
                 | ["dns", "query"]
                 | ["ui", ..],
             ) => method_not_allowed(),
@@ -343,9 +347,15 @@ impl Routes {
         json(&delays)
     }
 
-    fn rules(&self) -> Response<Body> {
-        json(&shapes::Rules {
-            rules: &self.control.rule_views(),
+    fn rules(&self, request: &Request<Incoming>) -> Response<Body> {
+        let rules = self.control.rule_views();
+        let offset = query(request.uri(), "offset").and_then(|text| text.parse::<i64>().ok());
+        let limit = query(request.uri(), "limit").and_then(|text| text.parse::<i64>().ok());
+        let (start, count) = shapes::paginate_rules(&rules, offset, limit);
+        let page = &rules[start..start + count];
+        json(&shapes::PagedRules {
+            rules: page,
+            offset: start,
         })
     }
 
@@ -390,7 +400,7 @@ impl Routes {
                 empty(StatusCode::NO_CONTENT)
             }
             (&Method::DELETE, [id]) => {
-                if let Ok(id) = id.parse::<u64>() {
+                if let Some(id) = shapes::parse_connection_id(id) {
                     let params = ConnectionCloseParams {
                         ids: Some(vec![id]),
                         all: false,

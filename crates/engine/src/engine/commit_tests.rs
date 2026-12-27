@@ -506,6 +506,78 @@ async fn a_named_tun_that_does_not_come_up_answers_why_and_stays_off() {
     engine.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_tun_parameter_patch_rolls_back_and_disables_tun() {
+    let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    {
+        let mut state = engine.state.lock().await;
+        let tun = &mut state.as_mut().unwrap().tun;
+        tun.enable = true;
+        tun.device = "utun-orig".to_string();
+        tun.mtu = 1500;
+    }
+
+    // Patching TUN parameters without `enable: Some(true)` when TUN was already enabled:
+    // reconcile_tun fails on NO_DEVICE and leaves TUN closed, so `applied.tun` must roll back
+    // its parameters and truthfully report `enable = false`.
+    engine
+        .update(crate::UpdateRequest {
+            tun: Some(crate::TunPatch {
+                enable: None,
+                device: Some(NO_DEVICE.into()),
+                auto_route: None,
+                auto_detect_interface: None,
+                dns_hijack: None,
+                mtu: Some(1400),
+                strict_route: None,
+            }),
+            ..crate::UpdateRequest::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(engine.tun_fault().is_some());
+    let state = engine.state.lock().await;
+    let tun = &state.as_ref().unwrap().tun;
+    assert!(
+        !tun.enable,
+        "applied.tun.enable must be false after TUN reconcile failure"
+    );
+    assert_eq!(tun.device, "utun-orig");
+    assert_eq!(tun.mtu, 1500);
+    drop(state);
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_rejects_non_positive_and_overflow_geo_update_interval() {
+    let (engine, _, _home) = running("geo-update-interval: 24\nrules:\n  - MATCH,DIRECT\n").await;
+    for bad in [0, -1, -24, i64::from(u32::MAX) + 1] {
+        let err = engine
+            .update(crate::UpdateRequest {
+                geo_update_interval: Some(bad),
+                ..crate::UpdateRequest::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::error::Failure::InvalidArguments(_)),
+            "bad={bad} got {err:?}"
+        );
+        assert_eq!(engine.general().await.unwrap().geo_update_interval, 24);
+    }
+
+    engine
+        .update(crate::UpdateRequest {
+            geo_update_interval: Some(12),
+            ..crate::UpdateRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(engine.general().await.unwrap().geo_update_interval, 12);
+    engine.shutdown().await;
+}
+
 /// On one thread the update, which never waits, runs to its end at the test's first yield.
 #[tokio::test]
 async fn a_system_dns_update_during_an_install_reaches_the_runtime_it_installs() {

@@ -48,6 +48,7 @@ struct Rig {
 }
 
 static SAFE_PATHS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static INSECURE_CONTROLLER_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct EnvRestore {
     key: &'static str,
@@ -56,7 +57,7 @@ struct EnvRestore {
 
 impl Drop for EnvRestore {
     fn drop(&mut self) {
-        // SAFETY: serialized by SAFE_PATHS_ENV_LOCK across all tests modifying SAFE_PATHS.
+        // SAFETY: serialized by the test's environment lock.
         #[allow(unsafe_code)]
         unsafe {
             match &self.prev {
@@ -531,7 +532,7 @@ async fn a_body_over_the_message_limit_is_refused_without_waiting_for_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_patch_changes_what_concord_changes_live_and_refuses_the_rest_whole() {
+async fn a_patch_changes_what_concord_changes_live_and_a_bundled_key_no_longer_refuses_it() {
     let rig = Rig::new(false).await;
     let configs = rig.call("GET", "/configs", None).await.json();
     assert_eq!(configs["mode"], "rule");
@@ -553,18 +554,18 @@ async fn a_patch_changes_what_concord_changes_live_and_refuses_the_rest_whole() 
         "global"
     );
 
-    let refused = rig
+    // A bundled listener-definition key no longer refuses the patch; the rest applies.
+    let bundled = rig
         .call(
             "PATCH",
             "/configs",
-            Some(json!({ "mode": "direct", "port": 7890 })),
+            Some(json!({ "mode": "direct", "tuic-server": { "enable": true } })),
         )
         .await;
-    assert_eq!(refused.status, 400);
-    assert!(refused.json()["message"].as_str().unwrap().contains("port"));
+    assert_eq!(bundled.status, 204);
     assert_eq!(
         rig.call("GET", "/configs", None).await.json()["mode"],
-        "global"
+        "direct"
     );
     let refused = rig
         .call(
@@ -575,7 +576,7 @@ async fn a_patch_changes_what_concord_changes_live_and_refuses_the_rest_whole() 
         .await;
     assert_eq!(refused.status, 400);
     let configs = rig.call("GET", "/configs", None).await.json();
-    assert_eq!(configs["mode"], "global");
+    assert_eq!(configs["mode"], "direct");
     assert_eq!(configs["allow-lan"], false, "{configs}");
 
     let tun = rig
@@ -648,20 +649,17 @@ async fn a_patch_folds_known_keys_and_preserves_unknown_tun_keys() {
     let headers = [("Authorization", auth.as_str())];
     let patch = async |body: &str| raw_text(rig.port, "PATCH", "/configs", &headers, body).await;
     let before = rig.call("GET", "/configs", None).await.json();
-    for body in [
-        r#"{"mode":"global","find-proceſs-mode":[]}"#,
-        r#"{"mode":"global","tun":{"vendor-opt":1,"VENDOR-OPT":null}}"#,
-    ] {
-        let refused = patch(body).await;
-        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
-        let active = rig.call("GET", "/configs", None).await.json();
-        assert_eq!(active["mode"], before["mode"], "{body}");
-        assert_eq!(
-            active["find-process-mode"], before["find-process-mode"],
-            "{body}"
-        );
-        assert_eq!(active["tun"], before["tun"], "{body}");
-    }
+    let refused = patch(r#"{"mode":"global","find-proceſs-mode":[]}"#).await;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let active = rig.call("GET", "/configs", None).await.json();
+    assert_eq!(active["mode"], before["mode"]);
+    assert_eq!(active["find-process-mode"], before["find-process-mode"]);
+    let applied =
+        patch(r#"{"mode":"global","tun":{"enable":false,"vendor-opt":1,"VENDOR-OPT":null}}"#).await;
+    assert_eq!(applied.status, 204, "{}", applied.body);
+    let active = rig.call("GET", "/configs", None).await.json();
+    assert_eq!(active["mode"], "global");
+    assert_eq!(active["tun"], before["tun"]);
     let legal = r#"{"mode":"global","Find-Proceſs-Mode":"ALWAYS","tun":{"StacK":[],"vendor-opt":1,"vendor-opt":null}}"#;
     assert_eq!(patch(legal).await.status, 204);
     let active = rig.call("GET", "/configs", None).await.json();
@@ -694,12 +692,12 @@ async fn a_core_on_its_own_takes_the_controller_from_its_profile_and_reloads_a_p
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tun_stack_is_neither_reported_nor_refused() {
+async fn a_tun_stack_is_reported_as_concords_own_and_a_patch_stack_is_ignored() {
     let rig = Rig::with_profile(true, &format!("{PROFILE}tun: {{stack: system}}\n")).await;
     let reported = |configs: Value| configs["tun"].get("stack").cloned();
     assert_eq!(
         reported(rig.call("GET", "/configs", None).await.json()),
-        None
+        Some(json!("gvisor"))
     );
     for stack in [json!("gvisor"), json!("bogus"), json!(1)] {
         let patch = json!({ "tun": { "enable": false, "stack": stack } });
@@ -707,7 +705,7 @@ async fn a_tun_stack_is_neither_reported_nor_refused() {
     }
     assert_eq!(
         reported(rig.call("GET", "/configs", None).await.json()),
-        None
+        Some(json!("gvisor"))
     );
     rig.control.shutdown().await;
 }
@@ -731,6 +729,24 @@ async fn rules_connections_and_providers_have_mihomos_shape() {
         rig.call("DELETE", "/connections/123", None).await.status,
         204
     );
+    assert_eq!(
+        rig.call(
+            "DELETE",
+            "/connections/00000000-0000-4000-8000-00000000007b",
+            None
+        )
+        .await
+        .status,
+        204
+    );
+    let page = rig
+        .call("GET", "/rules?offset=1&limit=1", None)
+        .await
+        .json();
+    assert_eq!(page["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(page["rules"][0]["index"], 1);
+    let past = rig.call("GET", "/rules?offset=9999", None).await.json();
+    assert!(past["rules"].as_array().unwrap().is_empty());
 
     let providers = rig.call("GET", "/providers/proxies", None).await.json();
     assert_eq!(
@@ -783,6 +799,87 @@ async fn a_new_address_moves_the_controller_and_an_empty_one_closes_it() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the controller stayed open");
+}
+
+async fn wait_closed(port: u16) {
+    timeout(PATIENCE, async {
+        while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the old controller listener stayed open");
+}
+
+async fn patch_controller(rig: &Rig, address: String, secret: String) {
+    rig.control
+        .config_patch(ConfigPatchParams {
+            external_controller: Some(address),
+            secret: Some(secret),
+            ..ConfigPatchParams::default()
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_loopback_controller_without_a_secret_is_refused_until_it_gets_one() {
+    let _env = INSECURE_CONTROLLER_ENV_LOCK.lock().await;
+    let rig = Rig::new(false).await;
+    let mut port = port_to_bind_later();
+    while port == rig.port {
+        port = port_to_bind_later();
+    }
+    patch_controller(&rig, format!("0.0.0.0:{port}"), String::new()).await;
+    wait_closed(rig.port).await;
+    for _ in 0..25 {
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).await.is_err(),
+            "the controller served a non-loopback address with no secret"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    patch_controller(&rig, format!("0.0.0.0:{port}"), "s3cret".to_string()).await;
+    rig.wait_open(port).await;
+    assert_eq!(status(port, "s3cret").await, Some(200));
+    rig.control.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loopback_controller_without_a_secret_still_serves() {
+    let _env = INSECURE_CONTROLLER_ENV_LOCK.lock().await;
+    let rig = Rig::new(false).await;
+    let mut port = port_to_bind_later();
+    while port == rig.port {
+        port = port_to_bind_later();
+    }
+    patch_controller(&rig, format!("127.0.0.1:{port}"), String::new()).await;
+    rig.wait_open(port).await;
+    assert_eq!(status(port, "").await, Some(200));
+    rig.control.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_insecure_controller_opt_in_serves_a_non_loopback_address_without_a_secret() {
+    let _env = INSECURE_CONTROLLER_ENV_LOCK.lock().await;
+    let _restore = EnvRestore {
+        key: "CONCORD_ALLOW_INSECURE_CONTROLLER",
+        prev: std::env::var_os("CONCORD_ALLOW_INSECURE_CONTROLLER"),
+    };
+    // SAFETY: serialized by INSECURE_CONTROLLER_ENV_LOCK with the other controller env test.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("CONCORD_ALLOW_INSECURE_CONTROLLER", "1");
+    }
+    let rig = Rig::new(false).await;
+    let mut port = port_to_bind_later();
+    while port == rig.port {
+        port = port_to_bind_later();
+    }
+    patch_controller(&rig, format!("0.0.0.0:{port}"), String::new()).await;
+    rig.wait_open(port).await;
+    assert_eq!(status(port, "").await, Some(200));
+    rig.control.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1384,9 +1481,13 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
     assert_eq!(rig.bus.subscribers(), 0);
     let get_conns = get_body["connections"].as_array().unwrap();
     assert_eq!(get_conns.len(), 12);
-    let ids: Vec<u64> = get_conns
+    let ids: Vec<String> = get_conns
         .iter()
-        .map(|item| item["id"].as_str().unwrap().parse::<u64>().unwrap())
+        .map(|item| {
+            let text = item["id"].as_str().unwrap();
+            assert_eq!(text.split('-').count(), 5, "{text}");
+            text.to_string()
+        })
         .collect();
     assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
     assert!(get_body["uploadTotal"].as_i64().unwrap() >= 72);
@@ -1421,7 +1522,7 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
             .status,
         204
     );
-    let target_id = ids[0];
+    let target_id = ids[0].clone();
     assert_eq!(
         rig.call("DELETE", &format!("/connections/{target_id}"), None)
             .await
@@ -1435,7 +1536,7 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
             if list.len() == 11
                 && !list
                     .iter()
-                    .any(|item| item["id"].as_str() == Some(&target_id.to_string()))
+                    .any(|item| item["id"].as_str() == Some(target_id.as_str()))
             {
                 break;
             }
@@ -2592,11 +2693,12 @@ async fn v4_post_restart_and_upgrade_routes() {
 
     let post_upgrade = rig.call("POST", "/upgrade", None).await;
     assert_eq!(post_upgrade.status, 403, "{}", post_upgrade.body);
+    let upgrade_msg = post_upgrade.json()["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     assert!(
-        post_upgrade.json()["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("disabled"),
+        upgrade_msg.contains("disabled") && upgrade_msg.contains("scripts/openclash-install.sh"),
         "unexpected message: {}",
         post_upgrade.body
     );
@@ -3075,6 +3177,69 @@ async fn v7_logs_ws_under_silent_empty_level_structured_and_live_patch() {
     );
 
     drop((ws_info, ws_empty, ws_struct));
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_flush_routes_and_geo_update_interval_validation() {
+    let profile = "\
+mixed-port: 0
+geo-update-interval: 24
+proxy-groups:
+  - {name: AutoSmart, type: smart, proxies: [DIRECT, REJECT]}
+rules:
+  - MATCH,AutoSmart
+";
+    let rig = Rig::with_profile(true, profile).await;
+
+    for path in [
+        "/cache/fakeip/flush",
+        "/cache/dns/flush",
+        "/cache/smart/flush",
+    ] {
+        assert_eq!(
+            raw(rig.port, "POST", path, &[], None).await.status,
+            401,
+            "unauth POST {path}"
+        );
+        assert_eq!(
+            rig.call("GET", path, None).await.status,
+            405,
+            "GET {path} must be 405"
+        );
+        assert_eq!(
+            rig.call("POST", path, None).await.status,
+            204,
+            "POST {path} must be 204"
+        );
+    }
+
+    // PATCH /configs rejects 0, negative, and overflow geo-update-interval with 400.
+    for bad in [json!(0), json!(-1), json!(i64::from(u32::MAX) + 1)] {
+        let resp = rig
+            .call(
+                "PATCH",
+                "/configs",
+                Some(json!({ "geo-update-interval": bad })),
+            )
+            .await;
+        assert_eq!(resp.status, 400, "bad={bad} body={}", resp.body);
+        assert_eq!(
+            rig.call("GET", "/configs", None).await.json()["geo-update-interval"],
+            24
+        );
+    }
+
+    let ok = rig
+        .call("PATCH", "/configs", Some(json!({ "geo-update-interval": 12 })))
+        .await;
+    assert_eq!(ok.status, 204, "{}", ok.body);
+    assert_eq!(
+        rig.call("GET", "/configs", None).await.json()["geo-update-interval"],
+        12
+    );
+
     rig.stop.cancel();
     rig.served.await.unwrap();
 }

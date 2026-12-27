@@ -385,9 +385,13 @@ fn patches() -> Vec<(&'static str, UpdateRequest)> {
         }),
         patch("tun", |r| {
             r.tun = Some(TunPatch {
-                enable: false,
+                enable: Some(false),
                 device: Some("utun-k".into()),
                 auto_route: Some(false),
+                auto_detect_interface: None,
+                dns_hijack: None,
+                mtu: None,
+                strict_route: None,
             });
         }),
     ]
@@ -590,4 +594,44 @@ impl TestDelay for Engine {
             .run(&named, name)
             .await
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_patch_toggles_sniffing_and_stores_the_dial_settings() {
+    let rig = Rig::new(SELECT).await;
+    let _applied = rig.wait_taken(1).await;
+    assert!(!rig.engine.general().await.unwrap().sniffing);
+    rig.engine
+        .update_as(
+            Origin::Controller,
+            UpdateRequest {
+                sniffing: Some(true),
+                interface_name: Some("eth0".into()),
+                routing_mark: Some(42),
+                port: Some(7890),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    let general = rig.engine.general().await.unwrap();
+    assert!(general.sniffing);
+    assert_eq!(general.interface_name, "eth0");
+    assert_eq!(general.routing_mark, 42);
+    assert_eq!(general.port, 7890);
+    rig.engine
+        .update_as(
+            Origin::Controller,
+            UpdateRequest {
+                sniffing: Some(false),
+                interface_name: Some(String::new()),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    let general = rig.engine.general().await.unwrap();
+    assert!(!general.sniffing);
+    assert_eq!(general.interface_name, "");
+    rig.engine.shutdown().await;
 }

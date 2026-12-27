@@ -289,8 +289,34 @@ pub fn rule_disables(body: Value) -> Option<Vec<(usize, bool)>> {
 
 #[derive(Serialize)]
 pub struct Rules<'a> {
-    #[serde(serialize_with = "rule_seq")]
+    #[serde(serialize_with = "rule_seq_at_wrap")]
     pub rules: &'a [RuleView],
+}
+
+pub struct PagedRules<'a> {
+    pub rules: &'a [RuleView],
+    pub offset: usize,
+}
+
+impl Serialize for PagedRules<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("rules", &RuleSeqAt(self.rules, self.offset))?;
+        map.end()
+    }
+}
+
+struct RuleSeqAt<'a>(&'a [RuleView], usize);
+
+impl Serialize for RuleSeqAt<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        rule_seq_at(self.0, self.1, serializer)
+    }
+}
+
+fn rule_seq_at_wrap<S: Serializer>(rules: &[RuleView], serializer: S) -> Result<S::Ok, S::Error> {
+    rule_seq_at(rules, 0, serializer)
 }
 
 #[derive(Serialize)]
@@ -329,6 +355,90 @@ fn rule_seq<S: Serializer>(rules: &[RuleView], serializer: S) -> Result<S::Ok, S
             miss_at: Rfc3339Time(rule.miss_at.saturating_mul(1000)),
         },
     }))
+}
+
+fn rule_seq_at<S: Serializer>(
+    rules: &[RuleView],
+    offset: usize,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(rules.iter().enumerate().map(|(index, rule)| Rule {
+        index: offset + index,
+        kind: &rule.kind,
+        payload: &rule.payload,
+        proxy: &rule.target,
+        size: -1,
+        extra: RuleExtra {
+            disabled: rule.disabled,
+            hit_count: rule.hit_count,
+            hit_at: Rfc3339Time(rule.hit_at.saturating_mul(1000)),
+            miss_count: rule.miss_count,
+            miss_at: Rfc3339Time(rule.miss_at.saturating_mul(1000)),
+        },
+    }))
+}
+
+/// mihomo's `/rules?offset=&limit=`: unparsable values are treated as absent (Go `Atoi` ignored),
+/// `limit <= 0` means all remaining, and `index` stays absolute.
+pub fn paginate_rules(
+    rules: &[RuleView],
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> (usize, usize) {
+    let start = offset
+        .filter(|n| *n > 0)
+        .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
+        .min(rules.len());
+    let count = match limit {
+        Some(n) if n > 0 => usize::try_from(n)
+            .unwrap_or(usize::MAX)
+            .min(rules.len() - start),
+        _ => rules.len() - start,
+    };
+    (start, count)
+}
+
+/// A UUID-shaped connection id derived deterministically from the internal u64: the id's high
+/// 48 bits sit in the first two groups and its low 16 bits at the head of the last group, with
+/// version 4 in the third group and variant `10` in the fourth, as mihomo's `uuid.New()` writes.
+/// Reversible by `parse_connection_id`.
+pub fn connection_id(id: u64) -> String {
+    format!(
+        "{:08x}-{:04x}-4000-8000-{:04x}00000000",
+        id >> 32,
+        (id >> 16) & 0xffff,
+        id & 0xffff
+    )
+}
+
+/// Accepts both the UUID form `connection_id` emits and the legacy decimal form.
+pub fn parse_connection_id(text: &str) -> Option<u64> {
+    if let Ok(id) = text.parse::<u64>() {
+        return Some(id);
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() != 36
+        || bytes[8] != b'-'
+        || bytes[13] != b'-'
+        || bytes[18] != b'-'
+        || bytes[23] != b'-'
+        || &bytes[14..18] != b"4000"
+        || &bytes[19..23] != b"8000"
+        || &bytes[28..36] != b"00000000"
+    {
+        return None;
+    }
+    let parts = [text.get(0..8)?, text.get(9..13)?, text.get(24..28)?];
+    if !parts
+        .iter()
+        .all(|part| part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    let hi = u64::from_str_radix(parts[0], 16).ok()?;
+    let mid = u64::from_str_radix(parts[1], 16).ok()?;
+    let lo = u64::from_str_radix(parts[2], 16).ok()?;
+    Some((hi << 32) | (mid << 16) | lo)
 }
 
 fn level(level: LogLevel) -> &'static str {
@@ -378,7 +488,19 @@ pub fn log(entry_level: LogLevel, millis: i64, text: &str, structured: bool) -> 
 /// for keeps mihomo's zero value.
 pub fn configs(state: &GeneralState) -> Value {
     let geo = |key: &str| state.geox_url.get(key).cloned().unwrap_or_default();
-    let mut general = json!({
+    let null_if_empty = |values: &[String]| -> Value {
+        if values.is_empty() {
+            Value::Null
+        } else {
+            json!(values)
+        }
+    };
+    let mtu = if state.tun.mtu == 0 {
+        9000
+    } else {
+        state.tun.mtu
+    };
+    let general = json!({
         "port": state.port,
         "socks-port": state.socks_port,
         "redir-port": state.redir_port,
@@ -387,9 +509,13 @@ pub fn configs(state: &GeneralState) -> Value {
         "tun": {
             "enable": state.tun.enable,
             "device": state.tun.device,
-            "dns-hijack": state.tun.dns_hijack,
+            "stack": "gvisor",
+            "dns-hijack": null_if_empty(&state.tun.dns_hijack),
             "auto-route": state.tun.auto_route,
             "auto-detect-interface": state.tun.auto_detect_interface,
+            "mtu": mtu,
+            "auto-redirect": false,
+            "strict-route": state.tun.strict_route,
             "dns-mode": "",
             "file-descriptor": 0,
         },
@@ -403,10 +529,10 @@ pub fn configs(state: &GeneralState) -> Value {
         },
         "ss-config": "",
         "vmess-config": "",
-        "authentication": state.authentication,
-        "skip-auth-prefixes": state.skip_auth_prefixes,
-        "lan-allowed-ips": state.lan_allowed_ips,
-        "lan-disallowed-ips": state.lan_disallowed_ips,
+        "authentication": null_if_empty(&state.authentication),
+        "skip-auth-prefixes": null_if_empty(&state.skip_auth_prefixes),
+        "lan-allowed-ips": null_if_empty(&state.lan_allowed_ips),
+        "lan-disallowed-ips": null_if_empty(&state.lan_disallowed_ips),
         "allow-lan": state.allow_lan,
         "bind-address": state.bind_address,
         "inbound-tfo": false,
@@ -418,9 +544,10 @@ pub fn configs(state: &GeneralState) -> Value {
         "interface-name": state.interface_name,
         "routing-mark": state.routing_mark,
         "geox-url": {
+            "geoip": geo("mmdb"),
             "mmdb": geo("mmdb"),
             "asn": geo("asn"),
-            "geo-site": geo("geosite"),
+            "geosite": geo("geosite"),
         },
         "geo-auto-update": state.geo_auto_update,
         "geo-update-interval": state.geo_update_interval,
@@ -431,18 +558,28 @@ pub fn configs(state: &GeneralState) -> Value {
         "keep-alive-idle": state.keep_alive_idle,
         "keep-alive-interval": state.keep_alive_interval,
         "disable-keep-alive": state.disable_keep_alive,
+        "etag-support": true,
+        "geodata-mode": false,
+        "geodata-loader": "memconservative",
+        "geosite-matcher": "succinct",
     });
-    if state.tun.mtu != 0 {
-        general["tun"]["mtu"] = json!(state.tun.mtu);
-    }
     general
 }
 
+pub struct ConnectionId(u64);
+
+impl Serialize for ConnectionId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&connection_id(self.0))
+    }
+}
+
+/// mihomo writes connection metadata ports as decimal strings.
 struct DecimalStr(u64);
 
 impl Serialize for DecimalStr {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
+        serializer.serialize_str(&self.0.to_string())
     }
 }
 
@@ -509,7 +646,7 @@ struct ConnectionMetadata<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection<'a> {
-    id: DecimalStr,
+    id: ConnectionId,
     metadata: ConnectionMetadata<'a>,
     upload: u64,
     download: u64,
@@ -522,7 +659,7 @@ pub struct Connection<'a> {
 
 pub fn connection(info: &ConnectionInfo) -> Connection<'_> {
     Connection {
-        id: DecimalStr(info.id),
+        id: ConnectionId(info.id),
         metadata: ConnectionMetadata {
             network: info.network,
             inbound_type: &info.inbound_type,
@@ -711,7 +848,7 @@ pub(crate) mod tests {
 
     fn legacy_connection(info: &ConnectionInfo) -> Value {
         json!({
-            "id": info.id.to_string(),
+            "id": connection_id(info.id),
             "metadata": {
                 "network": info.network,
                 "type": info.inbound_type,
@@ -980,6 +1117,127 @@ pub(crate) mod tests {
                 serde_json::to_vec(&legacy_rules(rules)).unwrap(),
             );
         }
+    }
+
+    #[test]
+    fn paginated_rules_keep_absolute_indices() {
+        let mut rules = Vec::new();
+        for index in 0..5 {
+            rules.push(RuleView {
+                kind: "Domain".into(),
+                payload: format!("r{index}.test"),
+                target: "DIRECT".into(),
+                disabled: false,
+                hit_count: 0,
+                hit_at: 0,
+                miss_count: 0,
+                miss_at: 0,
+            });
+        }
+        assert_eq!(paginate_rules(&rules, None, None), (0, 5));
+        assert_eq!(paginate_rules(&rules, Some(2), Some(2)), (2, 2));
+        assert_eq!(paginate_rules(&rules, Some(9), Some(2)), (5, 0));
+        assert_eq!(paginate_rules(&rules, Some(i64::MAX), Some(2)), (5, 0));
+        assert_eq!(paginate_rules(&rules, Some(1), Some(0)), (1, 4));
+        assert_eq!(paginate_rules(&rules, Some(-3), Some(-1)), (0, 5));
+        let (start, count) = paginate_rules(&rules, Some(2), Some(2));
+        let body = serde_json::to_value(&PagedRules {
+            rules: &rules[start..start + count],
+            offset: start,
+        })
+        .unwrap();
+        assert_eq!(body["rules"][0]["index"], 2);
+        assert_eq!(body["rules"][1]["index"], 3);
+        assert_eq!(body["rules"].as_array().unwrap().len(), 2);
+        // Unparsable offset/limit are absent (routes parses to None).
+        let offset = "bogus".parse::<i64>().ok();
+        assert_eq!(paginate_rules(&rules, offset, None), (0, 5));
+    }
+
+    #[test]
+    fn connection_ids_are_uuid_shaped_and_reversible() {
+        for id in [0u64, 1, u64::MAX, 42, 1_234_567_890] {
+            let text = connection_id(id);
+            let parts: Vec<&str> = text.split('-').collect();
+            assert_eq!(parts.len(), 5, "{text}");
+            assert_eq!(
+                parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+                [8, 4, 4, 4, 12],
+                "{text}"
+            );
+            assert!(parts[2].starts_with('4'), "{text}");
+            assert!(
+                parts[3].starts_with(|c: char| ('8'..='b').contains(&c)),
+                "{text}"
+            );
+            assert_eq!(parse_connection_id(&text), Some(id));
+            assert_eq!(parse_connection_id(&id.to_string()), Some(id));
+        }
+        assert_eq!(parse_connection_id("https://x"), None);
+        assert_eq!(parse_connection_id(""), None);
+        assert_eq!(
+            parse_connection_id("00000000-0000-ffff-ffff-0001deadbeef"),
+            None
+        );
+        assert_eq!(
+            parse_connection_id("00000000-0000-0000-0000-000000000001"),
+            None
+        );
+        assert_eq!(
+            parse_connection_id("00000000-0000-4000-8000-000100000001"),
+            None
+        );
+        assert_eq!(
+            parse_connection_id("00000000000040008000000100000000"),
+            None
+        );
+        assert_eq!(
+            parse_connection_id("+0000001-0000-4000-8000-000100000000"),
+            None
+        );
+        assert_eq!(
+            parse_connection_id("ABCDEF01-2345-4000-8000-678900000000"),
+            Some(0xabcdef01_2345_6789)
+        );
+    }
+
+    #[test]
+    fn configs_carry_the_mihomo_defaults_and_null_lists() {
+        let state: GeneralState = serde_json::from_value(json!({
+            "port": 7890, "socksPort": 0, "redirPort": 0, "tproxyPort": 0,
+            "mixedPort": 7891, "allowLan": false, "bindAddress": "*",
+            "lanAllowedIps": ["0.0.0.0/0"], "lanDisallowedIps": [],
+            "authentication": [], "skipAuthPrefixes": [],
+            "mode": "rule", "logLevel": "info", "ipv6": true,
+            "tcpConcurrent": false, "unifiedDelay": false,
+            "findProcessMode": "strict", "interfaceName": "", "routingMark": 0,
+            "keepAliveIdle": 0, "keepAliveInterval": 0, "disableKeepAlive": false,
+            "globalUa": "clash.meta", "geoAutoUpdate": false,
+            "geoUpdateInterval": 24, "sniffing": false,
+            "geoxUrl": { "mmdb": "https://x/mmdb", "asn": "https://x/asn", "geosite": "https://x/geosite" },
+            "tun": { "enable": false, "device": "", "autoRoute": true,
+                     "autoDetectInterface": false, "dnsHijack": [], "mtu": 0,
+                     "strictRoute": false },
+            "selections": {}, "seq": 0,
+        }))
+        .unwrap();
+        let body = configs(&state);
+        assert_eq!(body["etag-support"], true);
+        assert_eq!(body["geodata-mode"], false);
+        assert_eq!(body["geodata-loader"], "memconservative");
+        assert_eq!(body["geosite-matcher"], "succinct");
+        assert_eq!(body["geox-url"]["geosite"], "https://x/geosite");
+        assert_eq!(body["geox-url"]["geoip"], "https://x/mmdb");
+        assert_eq!(body["geox-url"]["geo-site"], Value::Null);
+        assert_eq!(body["tun"]["stack"], "gvisor");
+        assert_eq!(body["tun"]["mtu"], 9000);
+        assert_eq!(body["tun"]["auto-redirect"], false);
+        assert_eq!(body["tun"]["strict-route"], false);
+        assert_eq!(body["tun"]["dns-hijack"], Value::Null);
+        assert_eq!(body["authentication"], Value::Null);
+        assert_eq!(body["skip-auth-prefixes"], Value::Null);
+        assert_eq!(body["lan-disallowed-ips"], Value::Null);
+        assert_eq!(body["lan-allowed-ips"], json!(["0.0.0.0/0"]));
     }
 
     #[test]

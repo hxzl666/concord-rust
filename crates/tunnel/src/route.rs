@@ -262,6 +262,12 @@ pub(crate) async fn route(
     live: &LiveOptions,
     touch: Touch,
 ) -> io::Result<Decision> {
+    if live.refuse_all && !flow.is_inner() {
+        return Err(Refused::error(
+            io::ErrorKind::PermissionDenied,
+            "the active profile was rejected; refusing app traffic",
+        ));
+    }
     let decided = decide(flow, runtime, live, touch).await;
     if decided.is_ok() {
         flow.timing.mark(ConnStep::Routed);
@@ -594,6 +600,44 @@ mod tests {
             .await
             .unwrap();
         assert!(!target.exit);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_profile_refuses_app_flows_in_every_mode_but_routes_the_cores_own() {
+        use crate::udp::tests::{inner, lifecycle::joined_runtime};
+        let (tunnel, inner) = inner();
+        let runtime = joined_runtime(&tunnel, &inner, false, "rules: ['MATCH,DIRECT']");
+        for mode in [TunnelMode::Direct, TunnelMode::Global, TunnelMode::Rule] {
+            let live = LiveOptions {
+                mode,
+                refuse_all: true,
+                ..LiveOptions::default()
+            };
+            let mut app = FlowState::new(concord_common::FlowMeta {
+                dscp: 0,
+                network: Network::Tcp,
+                inbound: concord_common::InboundInfo::new(concord_common::InboundKind::Socks5),
+                src: "10.0.0.1:1000".parse().unwrap(),
+                dst: Address::new("example.test", 443),
+            });
+            let err = route(&mut app, &runtime, &live, Touch::No)
+                .await
+                .err()
+                .expect("app flow was not refused");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{mode:?}");
+            assert!(Refused::is(&err), "{mode:?}: {err}");
+
+            let mut own =
+                crate::tcp::inner_flow(&Address::new("example.test", 443), Network::Tcp, None);
+            let decision = route(&mut own, &runtime, &live, Touch::No)
+                .await
+                .unwrap_or_else(|err| panic!("{mode:?}: the core's own flow failed: {err}"));
+            assert!(
+                decision.target == "DIRECT" || decision.target == "GLOBAL",
+                "{mode:?}: {}",
+                decision.target
+            );
+        }
     }
 
     #[test]

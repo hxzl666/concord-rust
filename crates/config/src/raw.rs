@@ -541,8 +541,18 @@ mod tests {
         assert_eq!(get("dns.ipv6-timeout"), 100);
         assert_eq!(get("dns.use-hosts"), true);
         assert_eq!(get("dns.fake-ip-filter-mode"), "blacklist");
-        assert_eq!(get("dns.fallback-filter.geoip"), false);
-        assert_eq!(get("dns.fallback-filter.geoip-code"), "");
+        assert_eq!(get("dns.fallback-filter.geoip"), true);
+        assert_eq!(get("dns.fallback-filter.geoip-code"), "CN");
+        assert_eq!(
+            get("dns.fake-ip-filter"),
+            serde_json::json!([
+                "dns.msftncsi.com",
+                "www.msftncsi.com",
+                "dns.msftnsci.com",
+                "www.msftnsci.com",
+                "www.msftconnecttest.com"
+            ])
+        );
         assert_eq!(
             get("dns.default-nameserver"),
             serde_json::json!(["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"])
@@ -579,10 +589,27 @@ mod tests {
         let json = raw.to_json();
         assert_eq!(json["dns"]["enable"], true);
         assert_eq!(json["dns"]["fallback-filter"]["geoip-code"], "US");
-        assert_eq!(json["dns"]["fallback-filter"]["geoip"], false);
+        assert_eq!(json["dns"]["fallback-filter"]["geoip"], true);
         assert_eq!(json["dns"]["use-hosts"], true);
         assert_eq!(json["mixed-port"], 7890);
         assert_eq!(json["mode"], "Global");
+    }
+
+    #[test]
+    fn dns_fallback_filter_defaults_overlay_with_user_values() {
+        let raw = parse_raw(b"dns:\n  fallback-filter:\n    domain: ['+.a.test']\n").unwrap();
+        let json = raw.to_json();
+        assert_eq!(json["dns"]["fallback-filter"]["geoip"], true);
+        assert_eq!(json["dns"]["fallback-filter"]["geoip-code"], "CN");
+        assert_eq!(
+            json["dns"]["fallback-filter"]["domain"],
+            serde_json::json!(["+.a.test"])
+        );
+        let raw =
+            parse_raw(b"dns:\n  fallback-filter:\n    geoip: false\n    geoip-code: ''\n").unwrap();
+        let json = raw.to_json();
+        assert_eq!(json["dns"]["fallback-filter"]["geoip"], false);
+        assert_eq!(json["dns"]["fallback-filter"]["geoip-code"], "");
     }
 
     fn loaded_warnings(text: &str) -> Vec<crate::Warning> {

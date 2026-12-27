@@ -12,6 +12,7 @@ mod ui;
 
 use std::convert::Infallible;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +36,8 @@ const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SESSIONS: usize = 256;
 /// For a request's head, an idle keep-alive wait and a request's body.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Opt-in for serving an unauthenticated controller on a non-loopback address.
+const ALLOW_INSECURE_ENV: &str = "CONCORD_ALLOW_INSECURE_CONTROLLER";
 
 /// Serves the controller wherever `Control::external_controller` says, and
 /// moves it when that changes. With no address it opens nothing. Returns once `stop`
@@ -44,26 +47,39 @@ pub async fn serve(control: Arc<Control>, stop: CancellationToken) {
     loop {
         let current = settings.borrow_and_update().clone();
         if !current.address.is_empty() {
-            match TcpListener::bind(listen_address(&current.address)).await {
-                Ok(listener) => {
-                    let tracker = TaskTracker::new();
-                    let ended = stop.child_token();
-                    let _ended_on_drop = ended.clone().drop_guard();
-                    let sessions = Tasks::current(tracker.clone(), ended.clone());
-                    let moved = tokio::select! {
-                        never = run(control.clone(), listener, &current, sessions) => match never {},
-                        changed = settings.changed() => changed.is_ok(),
-                        () = stop.cancelled() => false,
-                    };
-                    ended.cancel();
-                    tracker.close();
-                    tracker.wait().await;
-                    if moved {
-                        continue;
-                    }
-                    return;
+            match bind_target(&current).await {
+                Err(BindError::Insecure(exposed)) => {
+                    tracing::error!(
+                        "External controller at {exposed} has no secret, refusing a non-loopback address; \
+                         set a secret or {ALLOW_INSECURE_ENV}=1 to allow it"
+                    );
                 }
-                Err(err) => tracing::error!("External controller listen error: {err}"),
+                Err(BindError::Unresolvable(address)) => {
+                    tracing::error!(
+                        "External controller address {address:?} could not be resolved; not listening"
+                    );
+                }
+                Ok(targets) => match TcpListener::bind(&targets[..]).await {
+                    Ok(listener) => {
+                        let tracker = TaskTracker::new();
+                        let ended = stop.child_token();
+                        let _ended_on_drop = ended.clone().drop_guard();
+                        let sessions = Tasks::current(tracker.clone(), ended.clone());
+                        let moved = tokio::select! {
+                            never = run(control.clone(), listener, &current, sessions) => match never {},
+                            changed = settings.changed() => changed.is_ok(),
+                            () = stop.cancelled() => false,
+                        };
+                        ended.cancel();
+                        tracker.close();
+                        tracker.wait().await;
+                        if moved {
+                            continue;
+                        }
+                        return;
+                    }
+                    Err(err) => tracing::error!("External controller listen error: {err}"),
+                },
             }
         }
         tokio::select! {
@@ -73,6 +89,63 @@ pub async fn serve(control: Arc<Control>, stop: CancellationToken) {
             () = stop.cancelled() => return,
         }
     }
+}
+
+/// Whether the controller refuses `address` with `secret`: a non-loopback bind with no
+/// secret exposes unauthenticated control to anyone who can reach it.
+fn refuses_insecure(address: SocketAddr, secret: &str, allow_insecure: bool) -> bool {
+    secret.trim().is_empty() && !allow_insecure && !address.ip().is_loopback()
+}
+
+fn allow_insecure() -> bool {
+    std::env::var(ALLOW_INSECURE_ENV).is_ok_and(|value| value == "1")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BindError {
+    Insecure(SocketAddr),
+    Unresolvable(String),
+}
+
+fn check_bind_targets(
+    query: &str,
+    resolved: Vec<SocketAddr>,
+    secret: &str,
+    allow_insecure: bool,
+) -> Result<Vec<SocketAddr>, BindError> {
+    if let Some(exposed) = resolved
+        .iter()
+        .copied()
+        .find(|a| refuses_insecure(*a, secret, allow_insecure))
+    {
+        return Err(BindError::Insecure(exposed));
+    }
+    if resolved.is_empty() {
+        return Err(BindError::Unresolvable(query.to_string()));
+    }
+    Ok(resolved)
+}
+
+/// All validated addresses to bind, resolved and checked once so the listener cannot land on an
+/// address that was not validated, while still falling back across dual-stack results.
+async fn bind_target(settings: &ControllerSettings) -> Result<Vec<SocketAddr>, BindError> {
+    let allow = allow_insecure();
+    let query = listen_address(&settings.address);
+    let resolved: Vec<SocketAddr> = match query.parse::<SocketAddr>() {
+        Ok(address) => vec![address],
+        Err(_) => {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "resolving the local external-controller bind address once before TcpListener::bind"
+            )]
+            let addrs = tokio::net::lookup_host(&query)
+                .await
+                .map(|addrs| addrs.collect())
+                .unwrap_or_default();
+            addrs
+        }
+    };
+    check_bind_targets(&query, resolved, &settings.secret, allow)
 }
 
 /// Go reads `:9090` as every interface.
@@ -171,4 +244,69 @@ async fn answer(
     };
     http::cors(&headers, &method, cors, &mut response);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_non_loopback_controller_without_a_secret_is_refused() {
+        let address = |text: &str| text.parse::<SocketAddr>().unwrap();
+        for text in ["0.0.0.0:9090", "[::]:9090", "192.168.1.5:9090"] {
+            assert!(refuses_insecure(address(text), "", false), "{text}");
+        }
+        assert!(!refuses_insecure(address("0.0.0.0:9090"), "secret", false));
+        assert!(!refuses_insecure(address("127.0.0.1:9090"), "", false));
+        assert!(!refuses_insecure(address("[::1]:9090"), "", false));
+        assert!(!refuses_insecure(address("0.0.0.0:9090"), "", true));
+    }
+
+    #[test]
+    fn the_wildcard_shorthand_expands_to_every_ipv4_interface() {
+        assert_eq!(listen_address(":9090"), "0.0.0.0:9090");
+        assert_eq!(listen_address("127.0.0.1:9090"), "127.0.0.1:9090");
+    }
+
+    #[test]
+    fn bind_targets_preserve_all_validated_addresses_and_distinguish_errors() {
+        let v6: SocketAddr = "[::1]:9090".parse().unwrap();
+        let v4: SocketAddr = "127.0.0.1:9090".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.5:9090".parse().unwrap();
+
+        assert_eq!(
+            check_bind_targets("localhost:9090", vec![v6, v4], "", false),
+            Ok(vec![v6, v4])
+        );
+        assert_eq!(
+            check_bind_targets("dual.test:9090", vec![v6, lan], "", false),
+            Err(BindError::Insecure(lan))
+        );
+        assert_eq!(
+            check_bind_targets("bad:port", Vec::new(), "secret", true),
+            Err(BindError::Unresolvable("bad:port".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn bind_target_returns_unresolvable_separately_from_insecure() {
+        let invalid = ControllerSettings {
+            address: ":not-a-port".to_string(),
+            secret: "secret".to_string(),
+            ..ControllerSettings::default()
+        };
+        assert_eq!(
+            bind_target(&invalid).await,
+            Err(BindError::Unresolvable("0.0.0.0:not-a-port".to_string()))
+        );
+
+        let loopback = ControllerSettings {
+            address: "127.0.0.1:9090".to_string(),
+            ..ControllerSettings::default()
+        };
+        assert_eq!(
+            bind_target(&loopback).await,
+            Ok(vec!["127.0.0.1:9090".parse().unwrap()])
+        );
+    }
 }

@@ -7,7 +7,7 @@ deliberate differences, what is left out, and what is supported only in part.
 
 | Handling | When |
 |---|---|
-| The profile is rejected, and the built-in empty config runs instead, routing everything direct | The profile is wrong: an unknown or malformed rule, an illegal field, a reference to something that does not exist |
+| The profile is rejected, and the built-in empty config runs instead, refusing app traffic (the core's own connections still run) | The profile is wrong: an unknown or malformed rule, an illegal field, a reference to something that does not exist |
 | The node is set aside with a warning | The node uses something Concord does not support, or its options cannot be built into a working node (a certificate that cannot be read, a malformed fingerprint pin, REALITY over `ws`). A group left empty by this, or whose selected node was set aside, refuses connections instead of falling back to another member; `empty-fallback` applies when given |
 | The key is ignored, with a warning | The result differs from mihomo on this platform, mihomo reports an error too, or a declaration for a Concord extension has no effect |
 | The key is ignored, noted at `info` | The result matches mihomo on this platform and mihomo reports no error |
@@ -15,8 +15,9 @@ deliberate differences, what is left out, and what is supported only in part.
 
 A report entry reaches `warning` in three cases.
 
-- The result differs from mihomo on the platform running the profile. For example, Concord treats a
-  `dhcp://<interface>` DNS server as a system resolver, and on Linux it ignores the route sets that mihomo
+- The result differs from mihomo on the platform running the profile. For example, Concord reads a
+  `dhcp://<interface>` DNS server's DHCP-learned resolvers from the OS files instead of holding a DHCP
+  lease itself, and on Linux it ignores the route sets that mihomo
   applies with both `tun.auto-route` and `tun.auto-redirect` enabled.
 - mihomo rejects the profile or reports an error for the same item. For example, an out-of-range
   `mixed-port` leaves the listener closed.
@@ -68,7 +69,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 |---|---|---|
 | A node of an unsupported type, or one whose options cannot be built | The whole profile fails, or, for options checked when connecting, the node's connections fail | The node is set aside with a warning |
 | `listeners`, `tunnels`, `ss-config`, `vmess-config` and `tuic-server` | Opened when the profile loads | Opened when the host starts the listeners, as with the ports, and closed when it stops them; `concord run` starts them at once. See Partial Support for what they serve |
-| `external-controller-tls`, `-unix`, `-pipe`, `external-ui` and `external-doh-server` | Opened | Never opened; the host opens listeners through the API |
+| `external-controller-tls`, `-unix`, `-pipe` and `external-doh-server` | Opened | Never opened; the host opens listeners through the API (standalone CLI also refuses `-ext-ctl-unix`, `-ext-ctl-tls` and `-ext-ctl-pipe` fail-fast). `external-ui` and `external-ui-name` are served on `/ui` in standalone mode only |
 | `external-controller`, `secret` and `external-controller-cors` | Read from the profile | Read from the profile when Concord runs on its own (`concord run`). An app that embeds Concord sets them itself, and the profile's values are ignored, noted at `info` |
 | Dashboard changes in an app that embeds Concord | mihomo's embedded builds refuse `PUT`/`PATCH /configs`, `PATCH /rules/disable` and the geo update | Allowed, except `PUT /configs` and `tun` in `PATCH /configs`, which belong to the app; the app is told of every change so it stays in step |
 | Dial retries | Up to 10 per connection within 5 s | One dial per connection, as in sing-box. After a node-level failure, an unpinned smart group can try up to four more members within the same 5 s (five attempts in all) |
@@ -94,14 +95,14 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | `vless` `xhttp-config` pre-auth sessions and duplicate `GET` | Pre-auth sessions have no count or byte cap (unconnected orphans reaped after 30 s) and a second `GET` for a live `session_id` starts a competing reader on the same `UploadQueue` | Unauthenticated sessions share a 32 MiB per-listener budget. Each session is charged 2 KiB (so a listener holds fewer than 16,384) and accounts for its ID and buffered and in-flight uploads. An upload reserves its declared `Content-Length`, or the whole `sc-max-each-post-bytes` when the body's length is unknown, before its body is read; the encoded response headers of a download or stream-up are not counted. Under budget pressure, admission evicts the oldest sessions first. VLESS authentication releases the session's quota. A budget rejection returns a short `500 Internal Server Error` on both carriers and then closes the HTTP/1.1 connection. Early 400, 404, and 413 responses omit configured padding. A second `GET` on a connected session returns `409 Conflict`. |
 | `GEOIP` | Reads the mmdb or `GeoIP.dat` | Reads the mmdb only; `geodata-mode` and `geox-url.geoip` are ignored, and a code that only a custom `GeoIP.dat` held does not match. `GEOIP,!cn` negates against the mmdb |
 | `IP-ASN` and `SRC-IP-ASN` in the profile's own rules without `ASN.mmdb` | The apply downloads the file and fails if the download does | The apply goes ahead; the rules match nothing until the file, fetched in the background and retried, loads, and a `NOT` around one does not turn that into a match |
-| `dns.fake-ip-filter` left out | `dns.msftnsci.com`, `www.msftnsci.com` and `www.msftconnecttest.com`; the first two misspell the domain of Windows' connectivity check, so they never match it | `dns.msftncsi.com`, `www.msftncsi.com` and `www.msftconnecttest.com`, so the check gets a real address |
+| `dns.fake-ip-filter` left out | `dns.msftnsci.com`, `www.msftnsci.com` and `www.msftconnecttest.com`; the first two misspell the domain of Windows' connectivity check, so they never match it | All five: `dns.msftncsi.com`, `www.msftncsi.com`, `dns.msftnsci.com`, `www.msftnsci.com` and `www.msftconnecttest.com`, so both mihomo's spellings and the real connectivity-check domain get a real address |
 | `profile.store-fake-ip` | Persists each new mapping to `cache.db` (bbolt) immediately on allocation with no entry cap, and writes the cursor on shutdown | Keeps at most 65,536 entries per pool in memory and rewrites `fake-ip.cache` / `fake-ip6.cache` whole 5 min after the first unsaved change, and at once on graceful shutdown or reload. If the process is killed or power is lost (including an Android low-memory kill), the mappings not yet written can be lost (the last 5 min when writes succeed; more while a write is slow or failing), and recency changed by lookups alone reverts to the last write; after restart those domains receive new fake IPs, and applications holding the old ones recover once their DNS cache expires. A file in the framed format of earlier standalone previews (`CFI2`) is not read, so those mappings start empty once. A file with a cut record or an address outside the range is refused whole; one cut exactly between two records reads as a smaller pool |
-| `dns.fallback-filter` left out | `geoip: true`, `geoip-code: CN` | `geoip: false` and no code, so no region is singled out; `geoip: true` without a `geoip-code` skips the GeoIP filter |
+| `dns.fallback-filter` left out | `geoip: true`, `geoip-code: CN` | The same defaults; a user's `geoip` or `geoip-code` overrides them. `geoip: true` without a `geoip-code` skips the GeoIP filter, and a GeoIP database that cannot be loaded is logged as an error and that filter is skipped instead of failing the build |
 | The process name of connections the core opens itself (provider updates, health checks, DNS through the tunnel) | `mihomo`, in the connections API, the routing log and `PROCESS-NAME` | `concord` |
 | A UDP flow on Windows from a port that one process binds on the source address and another on the wildcard | The process of whichever socket the system table lists first | The process bound to the source address |
 | The hop a node's `dialer-proxy` dials | Listed as a connection of its own, so the bytes count once for it and once for the outer connection | Not listed; the outer connection is listed and its bytes count once |
 | File providers | Reloaded on file-system events | Reloaded by polling the file every 2 s |
-| A provider `path` outside the home directory, or one that passes through a symlink | Read when `SAFE_PATHS` lists the directory; a symlink is followed | Refused: the apply fails, naming the provider and the path |
+| A provider `path` outside the home directory, or one that passes through a symlink | Read when `SAFE_PATHS` lists the directory; a symlink is followed | Read-only file proxy/rule providers, certificates/keys and `external-ui` read outside the home directory when `SAFE_PATHS` lists the directory and Concord is not setuid-elevated; writes are never permitted via `SAFE_PATHS`, and any symlink or `..` traversal is still refused |
 | Default size limit for remote and cached providers, `.mrs` rule sets and Geo databases | No default cap unless `size-limit` is positive; over-limit bodies are truncated with `io.LimitReader` and `.mrs` zstd streams inflate without a cap | Bounded by default: 64 MiB for proxy/rule providers, MITM module resources (remote fetch and local cache reads), `compile_rule_set`, age decryption of a provider and local cache reads, and 128 MiB for Geo databases and `.mrs` zstd inflation (window capped at `min(128 MiB, budget)` so explicit large `size-limit` never raises the window above ruzstd's baseline 128 MiB); over-limit updates fail with an error naming the limit while keeping previous nodes, rules or Geo files intact (oversized `subscription-userinfo` headers over 4096 B are ignored with a warning while keeping the previous `.subscription-info` sidecar intact and letting the provider update succeed). Set a positive `size-limit` (in bytes) on an HTTP provider to raise or lower the cap for its stages |
 | HTTP redirect headers on provider downloads, active probes and QuickJS script HTTP | Strips `Authorization`, `WWW-Authenticate`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `Proxy-Authenticate` when leaving the initial domain and its subdomains (Go `net/http`), ignoring scheme and port, and keeps custom headers | Enforces strict same-origin (`scheme`, `host`, and effective `port` must all match, with no subdomain pass-through) and strips stickily across bounces across resource downloads, active probes and QuickJS script HTTP: once a redirect crosses origin, the six standard auth/cookie headers, `Host`, and all caller-supplied custom headers outside `{User-Agent, Accept, Accept-Encoding, Accept-Language}` are removed (active probes still allow explicit `Host` overrides on the initial request and same-origin redirects and strip `Host` on cross-origin hops; resource downloads always send the target authority); only `301`, `302`, `303`, `307` and `308` are followed (up to 10 total requests / 9 redirects on resource downloads and active probes matching Go `net/http/client.go:845-849`, and up to 20 redirects on script HTTP, where a `301` or `302` turns only a `POST` into a `GET` (Fetch Standard, "HTTP-redirect fetch"); empty `Location` stops following in Go `client.go:653-660` and active probes while resource downloads and QuickJS preserve baseline `Url::join("")` behavior) |
 | A node that fails to parse | The error text often quotes the rejected value (`ss 192.0.2.1:443 obfs mode error: …`) | The error names the node's position, the field and the reason, and never quotes the value, which may be a misplaced password; logs, resource events and API results carry the same text |
@@ -253,32 +254,65 @@ their names in the connection's chain. They are not listed among the proxies.
 Concord serves the Clash REST and WebSocket API, in mihomo's shapes, for dashboards such as metacubexd, zashboard and yacd, with the same
 paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differences:
 
-- Not served, answered with status 501: `/restart`, `/upgrade` (core, UI and geo), `/debug`, `/storage` and `/ui`
-  (there is no `external-ui`).
+- Not served, answered with status 501: `/debug` and `/storage`.
+- `POST /restart` is served in standalone mode: it reloads the started profile, closes all open connections, clears
+  the DNS cache and answers `200` with `{"status":"ok"}` (an in-process soft restart rather than re-execing the
+  process). When a host owns the core, it answers `405`.
+- `POST /upgrade` and `POST /upgrade/ui` are explicitly disabled and answer `403 Forbidden` (core and dashboard
+  upgrades are managed externally). `POST /upgrade/geo` (and `POST /configs/geo`) updates `MMDB`, `ASN` and
+  `GEOSITE` and answers `204`.
+- `GET` and `HEAD` on `/ui` and `/ui/*` serve static dashboard assets from `external-ui` without controller
+  authentication (with `external-ui-name` redirect support when configured). Relative paths resolve inside the home
+  directory; absolute paths inside `SAFE_PATHS` are also readable when unprivileged. Home root, filesystem root,
+  symlinks, `..` traversal, files larger than 16 MiB, and sensitive files (`.env`, `.env.*`, `selected.bin`,
+  `cache.db`, `*.yaml`, `*.yml`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.kdbx`) are refused.
+- Cache flush endpoints: `POST /cache/fakeip/flush` flushes Fake-IP mappings, `POST /cache/dns/flush` clears the
+  DNS cache, and `POST /cache/smart/flush` clears smart-group learned state (per-site affinities, per-node
+  failure/latency penalties, pending failures and sticky defaults, advancing the epoch without firing probes); all
+  three answer `204 No Content` and reject other HTTP methods with `405`.
 - `PATCH /configs` changes what Concord changes live: `mode`, `log-level`, `ipv6`, `allow-lan`, `bind-address`,
-  `lan-allowed-ips`, `lan-disallowed-ips`, `mixed-port`, `tcp-concurrent`, `find-process-mode` and, when Concord runs
-  on its own, `tun`. A request that names any other setting (ports other than `mixed-port`, `interface-name`,
-  `sniffing`, `skip-auth-prefixes` and the like) is refused with status 400 naming the settings, and nothing in it is
-  applied; mihomo applies them.
-- `PUT /configs` reads a `path` only inside the home directory; `SAFE_PATHS` is not read. The profile, given by
-  `path` or `payload` or, with neither, the file `concord run` started with, replaces the working `config.yaml` once
-  it is installed, and is not installed when that file cannot be written; mihomo leaves the file alone.
-- Connection `id`s are decimal numbers, not UUIDs.
+  `lan-allowed-ips`, `lan-disallowed-ips`, `mixed-port`, `port`, `socks-port`, `redir-port`, `tproxy-port` (0 closes
+  a listener, as `mixed-port`), `skip-auth-prefixes`, `authentication`, `unified-delay`, `geo-auto-update`,
+  `geo-update-interval`, `geox-url`, `global-ua`, `routing-mark`, `keep-alive-idle`, `keep-alive-interval`,
+  `disable-keep-alive`, `interface-name`, `sniffing`, `tcp-concurrent`, `find-process-mode` and, when Concord runs
+  on its own, `tun`. The listener-definition keys Concord cannot apply (`tuic-server`, `ss-config`, `vmess-config`,
+  `tcptun-config`, `udptun-config`) and the unimplemented `tun.auto-redirect` /
+  `tun.endpoint-independent-nat` are ignored with a warning naming them, while `tun.stack` is ignored silently; the rest of the request still applies and
+  answers `204`. mihomo applies those keys too. A request with a bad value (wrong type, unknown `mode`, or
+  `geo-update-interval` `<= 0` / exceeding `u32::MAX`) is refused with `400` and nothing in it is applied (RPC
+  `config.patch` rejects invalid `geo-update-interval` with `invalid_params`). When a host owns the core, a `tun`
+  object still refuses the whole patch. If a live `tun` change fails to start or recreate the device, Concord rolls
+  back the patched TUN parameters and sets `tun.enable` to `false`. `geox-url.geoip` is ignored with a warning
+  without overwriting `mmdb` (`GeoIP.dat` is not read); `geox-url.geo-site` is accepted as `geosite`.
+- `PUT /configs` reads a `path` only inside the home directory; `SAFE_PATHS` is not read for `PUT /configs`
+  (unlike read-only providers, certificates and `external-ui`). The profile, given by `path` or `payload` or, with
+  neither, the file `concord run` started with, is loaded in place without overwriting `<home>/config.yaml`.
+- Connection `id`s are UUID-shaped, derived deterministically from the internal number (version and variant bits
+  set as mihomo's `uuid.New()` writes) and reversible: `DELETE /connections/:id` accepts that UUID form and the
+  legacy decimal form.
 - Closing a connection, from the API or by ending its SOCKS5 UDP association, stops it, and it leaves
   `/connections` when the task serving it ends, shortly after. A closed UDP connection starts no further send:
   datagrams still queued for it are dropped, as mihomo's are when it closes the packet connection.
 - `GET /` answers `{"hello":"concord"}`. metacubexd and zashboard check the backend with `/version` and do not read
   it.
 - `/version` reports Concord's version with `meta: true`. Dashboards compare it with mihomo's releases, so they may
-  offer a core update; the update itself answers 501.
-- In `/rules`, `size` is always -1; `extra.hitAt` and `extra.missAt` are whole-second UTC timestamps (stored in 4 bytes per rule to keep counters within 24 bytes per rule) rather than local-timezone `RFC3339Nano`.
-- `GET /configs` omits the inert switches that only choose mihomo internals (`etag-support`, `geodata-mode`,
-  `geodata-loader`, `geosite-matcher`, `geox-url.geo-ip`, and `tun.stack`); a `PATCH /configs` ignores any
-  `tun.stack`. The `tun` object carries `enable`, `device`, `dns-hijack`, `auto-route`, `auto-detect-interface`
-  and `mtu` (omitting mihomo's default TUN addresses, `recvmsgx` and `processors-per-channel`). Other settings
-  Concord does not have keep mihomo's zero values.
-- An empty list is `[]` where mihomo writes `null` (`authentication`, `skip-auth-prefixes`, `lan-disallowed-ips`,
-  `dns-hijack`, and `connections` with none open).
+  offer a core update; `/upgrade` and `/upgrade/ui` answer `403 Forbidden`.
+- In `/rules`, `size` is always -1; `extra.hitAt` and `extra.missAt` are whole-second UTC timestamps (stored in 4 bytes per rule to keep counters within 24 bytes per rule) rather than local-timezone `RFC3339Nano`. `/rules` accepts
+  `?offset=&limit=` like mihomo (absolute `index`, `limit <= 0` means all remaining); unparsable values are treated
+  as absent, as mihomo's `Atoi` is ignored.
+- `GET /configs` carries the display switches mihomo has (`etag-support: true`, `geodata-mode: false`,
+  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geoip`, `mmdb`, `asn` and
+  `geosite`, and a `tun` object with `stack: "gvisor"`, `mtu` always present (mihomo's display default `9000` when
+  unset), `auto-redirect: false` and `strict-route`; a `PATCH /configs` ignores any `tun.stack`. The `tun` object
+  otherwise carries `enable`, `device`, `dns-hijack`, `auto-route` and `auto-detect-interface` (omitting mihomo's
+  default TUN addresses, `recvmsgx` and `processors-per-channel`). Other settings Concord does not have keep
+  mihomo's zero values.
+- An empty `authentication`, `skip-auth-prefixes`, `lan-allowed-ips`, `lan-disallowed-ips` or `tun.dns-hijack` in
+  `GET /configs` is `null`, as a mihomo nil slice is. `connections` with none open is `[]`.
+- A controller bound to a non-loopback address (`0.0.0.0`, `:9090`, `::`, or a LAN address) with no `secret` is
+  refused: Concord logs an error naming the address and does not open the listener, while the serve loop stays alive
+  so setting a secret or a loopback address opens it later. `CONCORD_ALLOW_INSECURE_CONTROLLER=1` opts in to serving
+  it unauthenticated; mihomo serves it with only a warning. A loopback address with no secret is served.
 - `GET /group/:name/delay` runs at most 10 member probes at a time per request (as sing-box does) where mihomo tests
   every member at once, and applies `timeout` per probe rather than to the whole request (unlike both mihomo and
   sing-box). When a member is covered by a configured health check with the same `url`, Concord also uses that health
@@ -524,7 +558,12 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   set, and `inet6-address` and `loopback-address`, are ignored. The report warns for address changes and capture filters
   as described above. A boolean `auto-redirect` is ignored at `info`. An app that embeds Concord picks the apps
   that go through its TUN itself.
-- **DNS:** a `dhcp://<interface>` upstream runs as `system://` with a warning. An `et://`, `easytier://`, `ts://` or
+- **DNS:** a `dhcp://<interface>` upstream reads the interface's DHCP-learned DNS servers from the OS
+  instead of running a DHCP exchange or binding its socket to the interface: it takes the first non-loopback
+  servers from `/tmp/resolv.conf.d/resolv.conf.<interface>`, `/tmp/resolv.conf.d/resolv.conf.auto`,
+  `/run/systemd/resolve/resolv.conf` or `/run/NetworkManager/resolv.conf`, then falls back to the system
+  resolvers other than loopback stubs, and errors clearly when none are found (`/etc/resolv.conf` is not read
+  directly). The server list refreshes every five minutes. An `et://`, `easytier://`, `ts://` or
   `tailscale://` server is skipped with a warning: `ts://` and `tailscale://` are unnecessary because `mesh.tailscale`
   resolves MagicDNS names and split-DNS suffixes automatically from the node's effective DNS snapshot, and Concord has
   no `et://` DNS client. A list, such as `nameserver` or one `nameserver-policy` entry, left with no other server

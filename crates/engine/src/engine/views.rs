@@ -166,6 +166,7 @@ impl Engine {
                 auto_detect_interface: applied.tun.auto_detect_interface,
                 dns_hijack: applied.tun.dns_hijack.clone(),
                 mtu: applied.tun.mtu,
+                strict_route: applied.tun.strict_route,
             },
             selections: Vec::new(),
             fell_back: applied.fell_back,

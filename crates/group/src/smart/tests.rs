@@ -759,3 +759,39 @@ fn ejection_forgets_the_dial_floor_and_recovery_still_uses_the_remaining_penalty
     state.probe_round(at(start, 94), &[(node.clone(), true)]);
     assert_eq!(pick(94), A);
 }
+
+#[test]
+fn reset_stats_clears_site_memory_penalties_and_advances_epoch() {
+    let state = state();
+    let list = cands(&names(&["a", "b"]), &[20, 60]);
+    let view = list.view();
+    let start = base();
+    let node_a = view.name(A).unwrap();
+
+    // Learn site affinity and penalize/eject node A so B takes over.
+    assert_eq!(
+        state
+            .pick(at(start, 0), Some("example.com"), &view, None, true)
+            .0,
+        A
+    );
+    eject(&state, at(start, 1), node_a);
+    assert_eq!(
+        state
+            .pick(at(start, 2), Some("example.com"), &view, None, true)
+            .0,
+        B
+    );
+    let before_epoch = state.epoch();
+
+    let actions = state.reset_stats();
+    assert!(actions.refresh);
+    assert!(!actions.probe_all);
+    assert_eq!(state.epoch(), before_epoch + 1);
+    assert_eq!(
+        state
+            .pick(at(start, 3), Some("example.com"), &view, None, true)
+            .0,
+        A
+    );
+}

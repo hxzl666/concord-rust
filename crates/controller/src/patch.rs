@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use concord_api::{ConfigTunUpdate, ConfigUpdate, IpCidr};
 use concord_common::{FindProcessMode, LogLevel, TunnelMode};
@@ -6,19 +6,14 @@ use serde::de::{Error, IgnoredAny, MapAccess};
 
 use crate::http::{ObjectFields, OptionalObject, fold_field};
 
-const FIXED_KEYS: [&str; 12] = [
-    "port",
-    "socks-port",
-    "redir-port",
-    "tproxy-port",
+/// Fields this patch cannot apply: the panel's bundled listener-definition keys. They are ignored
+/// with a warning rather than refusing the rest, so `mode`/`log-level` and the rest still land.
+const IGNORED_KEYS: [&str; 5] = [
     "tuic-server",
     "ss-config",
     "vmess-config",
     "tcptun-config",
     "udptun-config",
-    "skip-auth-prefixes",
-    "interface-name",
-    "sniffing",
 ];
 
 #[derive(Default)]
@@ -26,6 +21,7 @@ pub(crate) struct Patch {
     update: ConfigUpdate,
     tun: Option<Tun>,
     refused: BTreeSet<String>,
+    ignored: BTreeSet<String>,
 }
 
 impl ObjectFields for Patch {
@@ -48,8 +44,34 @@ impl ObjectFields for Patch {
             "ipv6" => update.ipv6 = fields.next_value()?,
             "tcp-concurrent" => update.tcp_concurrent = fields.next_value()?,
             "mixed-port" => update.mixed_port = fields.next_value()?,
+            "port" => update.port = fields.next_value()?,
+            "socks-port" => update.socks_port = fields.next_value()?,
+            "redir-port" => update.redir_port = fields.next_value()?,
+            "tproxy-port" => update.tproxy_port = fields.next_value()?,
+            "skip-auth-prefixes" => update.skip_auth_prefixes = read_prefixes(fields)?,
+            "authentication" => update.authentication = fields.next_value()?,
+            "unified-delay" => update.unified_delay = fields.next_value()?,
+            "geo-auto-update" => update.geo_auto_update = fields.next_value()?,
+            "geo-update-interval" => {
+                update.geo_update_interval = read_geo_update_interval(fields)?;
+            }
+            "geox-url" => {
+                if let Some(map) = read_geox_url(fields)? {
+                    update.geox_url = map;
+                }
+            }
+            "global-ua" => update.global_ua = fields.next_value()?,
+            "routing-mark" => update.routing_mark = fields.next_value()?,
+            "keep-alive-idle" => update.keep_alive_idle = fields.next_value()?,
+            "keep-alive-interval" => update.keep_alive_interval = fields.next_value()?,
+            "disable-keep-alive" => update.disable_keep_alive = fields.next_value()?,
+            "interface-name" => update.interface_name = fields.next_value()?,
+            "sniffing" => update.sniffing = fields.next_value()?,
             "tun" => self.tun = fields.next_value_seed(OptionalObject(self.tun.take()))?,
-            key if FIXED_KEYS.contains(&key) => note_refused(&mut self.refused, key, fields)?,
+            key if IGNORED_KEYS.contains(&key) => {
+                let ignored = &mut self.ignored;
+                note_refused(ignored, key, fields)?;
+            }
             _ => {
                 fields.next_value::<IgnoredAny>()?;
             }
@@ -60,21 +82,43 @@ impl ObjectFields for Patch {
 
 impl Patch {
     pub(crate) fn into_update(mut self, host_owned: bool) -> Result<ConfigUpdate, Vec<String>> {
-        let mut refused: Vec<_> = FIXED_KEYS
-            .iter()
-            .filter(|key| self.refused.contains(**key))
-            .map(|key| (*key).to_string())
-            .collect();
+        let mut refused: Vec<_> = self.refused.iter().cloned().collect();
+        if !self.ignored.is_empty() {
+            tracing::warn!(
+                "PATCH /configs: ignoring keys Concord cannot apply: {}",
+                IGNORED_KEYS
+                    .iter()
+                    .filter(|key| self.ignored.contains(**key))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         if let Some(tun) = self.tun {
-            if host_owned {
+            if host_owned && tun_present(&tun) {
                 refused.push("tun".to_string());
             } else {
-                refused.extend(tun.refused.into_iter().map(|key| format!("tun.{key}")));
-                self.update.tun = Some(ConfigTunUpdate {
-                    enable: tun.enable,
-                    device: tun.device,
-                    auto_route: tun.auto_route,
-                });
+                if !tun.ignored.is_empty() {
+                    tracing::warn!(
+                        "PATCH /configs: ignoring tun keys Concord cannot apply: {}",
+                        tun.ignored
+                            .iter()
+                            .map(|key| format!("tun.{key}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                if tun_present(&tun) {
+                    self.update.tun = Some(ConfigTunUpdate {
+                        enable: tun.enable_present.then_some(tun.enable),
+                        device: tun.device,
+                        auto_route: tun.auto_route,
+                        auto_detect_interface: tun.auto_detect_interface,
+                        dns_hijack: tun.dns_hijack,
+                        mtu: tun.mtu,
+                        strict_route: tun.strict_route,
+                    });
+                }
             }
         }
         if refused.is_empty() {
@@ -85,12 +129,30 @@ impl Patch {
     }
 }
 
+/// Tun fields mihomo defines that Concord does not implement: accepted and ignored with a warning.
+const TUN_IGNORED_KEYS: [&str; 2] = ["auto-redirect", "endpoint-independent-nat"];
+
+fn tun_present(tun: &Tun) -> bool {
+    tun.enable_present
+        || tun.device.is_some()
+        || tun.auto_route.is_some()
+        || tun.auto_detect_interface.is_some()
+        || tun.dns_hijack.is_some()
+        || tun.mtu.is_some()
+        || tun.strict_route.is_some()
+}
+
 #[derive(Default)]
 struct Tun {
     enable: bool,
+    enable_present: bool,
     device: Option<String>,
     auto_route: Option<bool>,
-    refused: BTreeSet<String>,
+    auto_detect_interface: Option<bool>,
+    dns_hijack: Option<Vec<String>>,
+    mtu: Option<u32>,
+    strict_route: Option<bool>,
+    ignored: BTreeSet<String>,
 }
 
 impl ObjectFields for Tun {
@@ -103,16 +165,40 @@ impl ObjectFields for Tun {
             "enable" => {
                 if let Some(enable) = fields.next_value::<Option<bool>>()? {
                     self.enable = enable;
+                    self.enable_present = true;
                 }
             }
             "device" => self.device = fields.next_value()?,
             "auto-route" => self.auto_route = fields.next_value()?,
+            "auto-detect-interface" => self.auto_detect_interface = fields.next_value()?,
+            "dns-hijack" => self.dns_hijack = fields.next_value()?,
+            "mtu" => self.mtu = fields.next_value()?,
+            "strict-route" => self.strict_route = fields.next_value()?,
             "stack" => {
                 fields.next_value::<IgnoredAny>()?;
             }
-            _ => note_refused(&mut self.refused, key, fields)?,
+            key if TUN_IGNORED_KEYS.contains(&key) => {
+                let ignored = &mut self.ignored;
+                note_refused(ignored, key, fields)?;
+            }
+            _ => {
+                fields.next_value::<IgnoredAny>()?;
+            }
         }
         Ok(())
+    }
+}
+
+fn read_geo_update_interval<'de, M: MapAccess<'de>>(
+    fields: &mut M,
+) -> Result<Option<i64>, M::Error> {
+    match fields.next_value::<Option<i64>>()? {
+        None => Ok(None),
+        Some(hours) if hours > 0 && u32::try_from(hours).is_ok() => Ok(Some(hours)),
+        Some(hours) => Err(M::Error::custom(format!(
+            "geo-update-interval must be between 1 and {} hours, got {hours}",
+            u32::MAX
+        ))),
     }
 }
 
@@ -134,6 +220,38 @@ fn read_prefixes<'de, M: MapAccess<'de>>(fields: &mut M) -> Result<Option<Vec<Ip
                 .iter()
                 .map(|text| text.parse().map_err(M::Error::custom))
                 .collect()
+        })
+        .transpose()
+}
+
+/// `geox-url` sub-object: `mmdb`/`asn`/`geosite` string values go to the engine's URL map;
+/// `geoip` is ignored with a warning (aligned with YAML `GEOX_INERT`: `GeoIP.dat` is not read).
+/// Null clears a key (empty).
+fn read_geox_url<'de, M: MapAccess<'de>>(
+    fields: &mut M,
+) -> Result<Option<BTreeMap<String, String>>, M::Error> {
+    fields
+        .next_value::<Option<BTreeMap<String, Option<String>>>>()?
+        .map(|map| {
+            Ok(map
+                .into_iter()
+                .filter_map(|(key, value)| match fold_field(&key).as_str() {
+                    "mmdb" => Some(("mmdb".to_string(), value.unwrap_or_default())),
+                    "asn" => Some(("asn".to_string(), value.unwrap_or_default())),
+                    "geosite" | "geo-site" => {
+                        Some(("geosite".to_string(), value.unwrap_or_default()))
+                    }
+                    "geoip" => {
+                        if value.as_deref().is_some_and(|link| !link.is_empty()) {
+                            tracing::warn!(
+                                "PATCH /configs: ignoring geox-url.geoip; GeoIP.dat is not read, use geox-url.mmdb"
+                            );
+                        }
+                        None
+                    }
+                    _ => Some((key, value.unwrap_or_default())),
+                })
+                .collect())
         })
         .transpose()
 }
@@ -204,12 +322,87 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_with_a_field_out_of_reach_changes_nothing() {
-        let body = json!({ "mode": "rule", "port": 7890, "sniffing": true });
-        match patch_params(body, false) {
-            Err(Refusal::Unsupported(keys)) => assert_eq!(keys, ["port", "sniffing"]),
-            _ => panic!("the patch must be refused"),
-        }
+    fn a_patch_with_a_field_out_of_reach_still_applies_the_rest() {
+        let body = json!({ "mode": "rule", "tuic-server": { "enable": true }, "sniffing": true });
+        let params = patch_params(body, false).ok().unwrap();
+        assert_eq!(params.mode, Some(TunnelMode::Rule));
+        assert_eq!(params.sniffing, Some(true));
+    }
+
+    #[test]
+    fn a_patch_now_maps_the_panel_fields() {
+        let body = json!({
+            "port": 7890,
+            "socks-port": 7891,
+            "redir-port": 7892,
+            "tproxy-port": 7893,
+            "skip-auth-prefixes": ["192.168.0.0/16"],
+            "authentication": ["user:pass"],
+            "unified-delay": true,
+            "geo-auto-update": true,
+            "geo-update-interval": 24,
+            "geox-url": { "geoip": "https://x/geoip.dat", "mmdb": "https://x/mmdb", "geosite": "https://x/geosite" },
+            "global-ua": "ua/2",
+            "routing-mark": 42,
+            "keep-alive-idle": 120,
+            "keep-alive-interval": 30,
+            "disable-keep-alive": true,
+            "interface-name": "eth0",
+            "sniffing": false,
+        });
+        let params = patch_params(body, false).ok().unwrap();
+        assert_eq!(params.port, Some(7890));
+        assert_eq!(params.socks_port, Some(7891));
+        assert_eq!(params.redir_port, Some(7892));
+        assert_eq!(params.tproxy_port, Some(7893));
+        assert_eq!(
+            params.skip_auth_prefixes,
+            Some(vec!["192.168.0.0/16".parse().unwrap()])
+        );
+        assert_eq!(params.authentication, Some(vec!["user:pass".to_string()]));
+        assert_eq!(params.unified_delay, Some(true));
+        assert_eq!(params.geo_auto_update, Some(true));
+        assert_eq!(params.geo_update_interval, Some(24));
+        assert_eq!(params.geox_url.get("geoip"), None);
+        assert_eq!(
+            params.geox_url.get("mmdb").map(|s| s.as_str()),
+            Some("https://x/mmdb")
+        );
+        assert_eq!(params.global_ua.as_deref(), Some("ua/2"));
+        assert_eq!(params.routing_mark, Some(42));
+        assert_eq!(params.keep_alive_idle, Some(120));
+        assert_eq!(params.keep_alive_interval, Some(30));
+        assert_eq!(params.disable_keep_alive, Some(true));
+        assert_eq!(params.interface_name.as_deref(), Some("eth0"));
+        assert_eq!(params.sniffing, Some(false));
+    }
+
+    #[test]
+    fn geox_url_geoip_is_ignored_and_does_not_overwrite_mmdb() {
+        let only_geoip = patch_params(
+            json!({ "geox-url": { "geoip": "https://x/geoip.dat" } }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        assert!(only_geoip.geox_url.is_empty());
+
+        let with_mmdb = patch_params(
+            json!({
+                "geox-url": {
+                    "geoip": "https://x/geoip.dat",
+                    "mmdb": "https://x/Country.mmdb"
+                }
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(with_mmdb.geox_url.get("geoip"), None);
+        assert_eq!(
+            with_mmdb.geox_url.get("mmdb").map(|s| s.as_str()),
+            Some("https://x/Country.mmdb")
+        );
     }
 
     #[test]
@@ -222,7 +415,7 @@ mod tests {
         let params = patch_params(json!({ "tun": { "enable": true } }), false)
             .ok()
             .unwrap();
-        assert_eq!(params.tun.map(|tun| tun.enable), Some(true));
+        assert_eq!(params.tun.and_then(|tun| tun.enable), Some(true));
     }
 
     #[test]
@@ -238,10 +431,27 @@ mod tests {
             let tun = patch_params(body, false).unwrap().tun.unwrap();
             assert_eq!(
                 (tun.enable, tun.device, tun.auto_route),
-                (true, None, None),
+                (Some(true), None, None),
                 "{stack}"
             );
         }
+    }
+
+    #[test]
+    fn an_empty_or_stack_only_tun_patches_nothing() {
+        for body in [
+            json!({ "tun": {} }),
+            json!({ "tun": { "stack": "system" } }),
+            json!({ "tun": { "auto-redirect": true } }),
+        ] {
+            let params = patch_params(body.clone(), false).unwrap();
+            assert!(params.tun.is_none(), "{body}");
+        }
+        // A device-only patch must not switch the TUN off.
+        let params = patch_params(json!({ "tun": { "device": "utun9" } }), false).unwrap();
+        let tun = params.tun.unwrap();
+        assert_eq!(tun.enable, None);
+        assert_eq!(tun.device.as_deref(), Some("utun9"));
     }
 
     #[test]
@@ -254,8 +464,26 @@ mod tests {
             json!({ "tun": { "enable": "yes" } }),
             json!({ "tun": { "enable": true, "device": 1 } }),
             json!({ "tun": { "enable": true, "auto-route": "no" } }),
+            json!({ "port": "7890" }),
+            json!({ "sniffing": "yes" }),
+            json!({ "routing-mark": -1 }),
+            json!({ "geo-update-interval": 0 }),
+            json!({ "geo-update-interval": -1 }),
+            json!({ "geo-update-interval": i64::from(u32::MAX) + 1 }),
         ] {
             assert!(matches!(patch_params(body, false), Err(Refusal::Invalid)));
         }
+    }
+
+    #[test]
+    fn geo_update_interval_accepts_positive_u32_and_null() {
+        let ok = patch_params(json!({ "geo-update-interval": 1 }), false)
+            .ok()
+            .unwrap();
+        assert_eq!(ok.geo_update_interval, Some(1));
+        let null = patch_params(json!({ "geo-update-interval": null }), false)
+            .ok()
+            .unwrap();
+        assert_eq!(null.geo_update_interval, None);
     }
 }

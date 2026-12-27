@@ -14,9 +14,13 @@ use crate::apply::Applied;
 use crate::error::Failure;
 
 pub struct TunPatch {
-    pub enable: bool,
+    pub enable: Option<bool>,
     pub device: Option<String>,
     pub auto_route: Option<bool>,
+    pub auto_detect_interface: Option<bool>,
+    pub dns_hijack: Option<Vec<String>>,
+    pub mtu: Option<u32>,
+    pub strict_route: Option<bool>,
 }
 
 #[derive(Default)]
@@ -27,6 +31,11 @@ pub struct UpdateRequest {
     pub lan_allowed_ips: Option<Vec<IpCidr>>,
     pub lan_disallowed_ips: Option<Vec<IpCidr>>,
     pub mixed_port: Option<u16>,
+    pub port: Option<u16>,
+    pub socks_port: Option<u16>,
+    pub redir_port: Option<u16>,
+    pub tproxy_port: Option<u16>,
+    pub skip_auth_prefixes: Option<Vec<IpCidr>>,
     pub find_process_mode: Option<FindProcessMode>,
     pub mode: Option<TunnelMode>,
     pub log_level: Option<LogLevel>,
@@ -39,6 +48,13 @@ pub struct UpdateRequest {
     pub geo_auto_update: Option<bool>,
     pub geo_update_interval: Option<i64>,
     pub geox_url: BTreeMap<String, String>,
+    pub global_ua: Option<String>,
+    pub routing_mark: Option<u32>,
+    pub keep_alive_idle: Option<u32>,
+    pub keep_alive_interval: Option<u32>,
+    pub disable_keep_alive: Option<bool>,
+    pub interface_name: Option<String>,
+    pub sniffing: Option<bool>,
     pub options: Option<CoreOptions>,
 }
 
@@ -213,6 +229,14 @@ impl Engine {
         if state.is_none() {
             return Err(Failure::core("config is not applied"));
         }
+        if let Some(hours) = request.geo_update_interval
+            && (hours <= 0 || u32::try_from(hours).is_err())
+        {
+            return Err(Failure::InvalidArguments(format!(
+                "geo-update-interval must be between 1 and {} hours",
+                u32::MAX
+            )));
+        }
         let engine = Arc::clone(self);
         self.hand_over(async move {
             Ok(engine
@@ -231,9 +255,43 @@ impl Engine {
     ) -> u64 {
         let applied = state.as_mut().expect("checked before the hand-over");
         let before = self.settings(applied);
+        let before_global_ua = applied.general.global_ua.clone();
         let general = &mut applied.general;
         if let Some(port) = request.mixed_port {
             general.mixed_port = port;
+        }
+        if let Some(port) = request.port {
+            general.port = port;
+        }
+        if let Some(port) = request.socks_port {
+            general.socks_port = port;
+        }
+        if let Some(port) = request.redir_port {
+            general.redir_port = port;
+        }
+        if let Some(port) = request.tproxy_port {
+            general.tproxy_port = port;
+        }
+        if let Some(prefixes) = request.skip_auth_prefixes.take() {
+            general.skip_auth_prefixes = prefixes;
+        }
+        if let Some(mark) = request.routing_mark {
+            general.routing_mark = mark;
+        }
+        if let Some(idle) = request.keep_alive_idle {
+            general.keep_alive_idle = idle;
+        }
+        if let Some(interval) = request.keep_alive_interval {
+            general.keep_alive_interval = interval;
+        }
+        if let Some(disabled) = request.disable_keep_alive {
+            general.disable_keep_alive = disabled;
+        }
+        if let Some(ua) = request.global_ua.take() {
+            general.global_ua = ua;
+        }
+        if let Some(name) = request.interface_name.take() {
+            general.interface_name = name;
         }
         crate::lan::apply(general, &mut request);
         let mut live = self.shared.tunnel.live();
@@ -267,15 +325,38 @@ impl Engine {
         self.shared.tunnel.set_live(live);
         if let Some(runtime) = self.runtime() {
             runtime.dns.set_ipv6(general.ipv6);
-            runtime
-                .outbounds
-                .set_dial_flags(general.tcp_concurrent, general.ipv6);
+            runtime.outbounds.set_dial_flags(
+                general.tcp_concurrent,
+                general.ipv6,
+                crate::apply::sock_opts(general),
+            );
+            if let Some(enabled) = request.sniffing {
+                runtime.sniffer.set_enabled(enabled);
+                applied.sniffing = enabled;
+            }
+        } else if let Some(enabled) = request.sniffing {
+            applied.sniffing = enabled;
         }
-        let tun_on = request.tun.as_ref().is_some_and(|tun| tun.enable);
+        let tun_before = applied.tun.clone();
+        let tun_patched = request.tun.is_some();
         if let Some(patch) = request.tun {
-            applied.tun.enable = patch.enable;
+            if let Some(enable) = patch.enable {
+                applied.tun.enable = enable;
+            }
             if let Some(auto_route) = patch.auto_route {
                 applied.tun.auto_route = auto_route;
+            }
+            if let Some(auto_detect) = patch.auto_detect_interface {
+                applied.tun.auto_detect_interface = auto_detect;
+            }
+            if let Some(hijack) = patch.dns_hijack {
+                applied.tun.dns_hijack = hijack;
+            }
+            if let Some(mtu) = patch.mtu {
+                applied.tun.mtu = mtu;
+            }
+            if let Some(strict) = patch.strict_route {
+                applied.tun.strict_route = strict;
             }
             if let Some(device) = patch.device {
                 applied.tun.device = device;
@@ -291,23 +372,33 @@ impl Engine {
             None => self.sync_watchdog(applied),
         }
         self.reconcile_listeners(applied).await;
-        if tun_on && self.tun_fault().is_some() {
+        if applied.tun.enable && self.tun_fault().is_some() {
+            if tun_patched {
+                applied.tun = tun_before;
+            }
             applied.tun.enable = false;
         }
         let general = &mut applied.general;
         let mut urls = (**self.shared.geo.urls.load()).clone();
-        for (kind, link) in request.geox_url {
-            if !urls.set(&kind, link) {
-                tracing::warn!("geox-url: unknown geo resource {kind:?}");
-            }
-        }
+        apply_geox_url(&mut urls, request.geox_url);
         self.shared.geo.urls.store(Arc::new(urls));
+        // `global-ua` is what downloads present; swap it on the fetcher for new fetches.
+        if general.global_ua != before_global_ua {
+            let mut identity = (*self.shared.fetcher.identity.load_full()).clone();
+            identity.user_agent = if general.global_ua.is_empty() {
+                "clash.meta".to_string()
+            } else {
+                general.global_ua.clone()
+            };
+            self.shared.fetcher.identity.store(Arc::new(identity));
+        }
         if let Some(enabled) = request.geo_auto_update {
             general.geo_auto_update = enabled;
         }
         if let Some(hours) = request
             .geo_update_interval
             .and_then(|hours| u32::try_from(hours).ok())
+            .filter(|hours| *hours > 0)
         {
             general.geo_update_interval = hours;
         }
@@ -360,6 +451,22 @@ impl Engine {
     /// Takes effect on the listeners at the next reconcile, which every apply and patch runs.
     pub fn set_host_credential(&self, line: &str) {
         *lock(&self.host_credential) = concord_inbound::parse_credential(line);
+    }
+}
+
+fn apply_geox_url(urls: &mut crate::resources::GeoUrls, entries: BTreeMap<String, String>) {
+    for (kind, link) in entries {
+        if kind.eq_ignore_ascii_case("geoip") {
+            if !link.is_empty() {
+                tracing::warn!(
+                    "geox-url: ignoring geoip; GeoIP.dat is not read, use geox-url.mmdb"
+                );
+            }
+            continue;
+        }
+        if !urls.set(&kind, link) {
+            tracing::warn!("geox-url: unknown geo resource {kind:?}");
+        }
     }
 }
 
@@ -578,13 +685,47 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
-    use super::same_directory;
+    use std::collections::BTreeMap;
+
+    use super::apply_geox_url;
+
+    #[test]
+    fn geox_url_geoip_does_not_overwrite_mmdb() {
+        let mut urls = crate::resources::GeoUrls {
+            mmdb: "https://example.test/Country.mmdb".into(),
+            asn: "https://example.test/ASN.mmdb".into(),
+            geosite: "https://example.test/GeoSite.dat".into(),
+        };
+        apply_geox_url(
+            &mut urls,
+            BTreeMap::from([
+                ("geoip".to_string(), "https://example.test/GeoIP.dat".to_string()),
+                (
+                    "geosite".to_string(),
+                    "https://example.test/new-GeoSite.dat".to_string(),
+                ),
+            ]),
+        );
+        assert_eq!(urls.mmdb, "https://example.test/Country.mmdb");
+        assert_eq!(urls.geosite, "https://example.test/new-GeoSite.dat");
+
+        apply_geox_url(
+            &mut urls,
+            BTreeMap::from([
+                ("GEOIP".to_string(), "https://example.test/GeoIP.dat".to_string()),
+                ("mmdb".to_string(), String::new()),
+            ]),
+        );
+        assert_eq!(urls.mmdb, "https://example.test/Country.mmdb");
+    }
 
     /// A firmlink, like a bind mount, keeps its own canonical path.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_directory_is_known_by_its_identity_whatever_its_path() {
+        use super::same_directory;
         // Not under `TMPDIR`, which may already be spelled through the firmlink.
         let dir = tempfile::tempdir_in("/private/tmp").unwrap();
         let canonical = std::fs::canonicalize(dir.path()).unwrap();

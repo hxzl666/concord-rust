@@ -65,6 +65,7 @@ impl TestDefaults for Options {
 struct DnsRules {
     geo: Arc<GeoStore>,
     rule_sets: Arc<RuleSetStore>,
+    checked_mmdb: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,10 +143,16 @@ impl RuleEnv for DnsRules {
     }
 
     fn geoip(&self) -> Result<Arc<dyn GeoIpLookup>, RuleError> {
-        match self.geo.ensure(GeoFile::Mmdb) {
-            Ok(()) => Ok(Arc::new(GeoMatch(self.geo.clone()))),
-            Err(err) => Err(err.into()),
+        if self.geo.in_use(GeoFile::Mmdb) {
+            return Ok(Arc::new(GeoMatch(self.geo.clone())));
         }
+        if !self.checked_mmdb.swap(true, Ordering::AcqRel) {
+            match self.geo.ensure(GeoFile::Mmdb) {
+                Ok(()) => return Ok(Arc::new(GeoMatch(self.geo.clone()))),
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(GeoError::Load("MMDB database is not loaded".into()).into())
     }
 
     fn ip_rule_set(&self, name: &str) -> Result<Arc<dyn concord_dns::IpMatch>, RuleError> {
@@ -473,6 +480,7 @@ pub(crate) async fn build(
     let rules = Arc::new(DnsRules {
         geo: shared.geo.store.clone(),
         rule_sets: store,
+        checked_mmdb: AtomicBool::new(false),
     });
     let opts = sock_opts(&profile.general);
     let (dns, upstreams) =
@@ -511,6 +519,7 @@ pub(crate) async fn build(
         live: LiveOptions {
             mode: profile.general.mode,
             find_process_mode: profile.general.find_process_mode,
+            refuse_all: profile.refuse_all,
             ..LiveOptions::default()
         },
     });
@@ -741,5 +750,25 @@ mod tests {
         assert_eq!(spec.lan_disallowed_ips.len(), 1);
         general.lan_allowed_ips.clear();
         assert!(listen_spec(&general).lan_allowed_ips.is_empty());
+    }
+
+    #[test]
+    fn dns_rules_geoip_checks_disk_once_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = DnsRules {
+            geo: Arc::new(GeoStore::new(dir.path())),
+            rule_sets: Arc::new(RuleSetStore::new()),
+            checked_mmdb: AtomicBool::new(false),
+        };
+        let first = rules.geoip().err().unwrap();
+        assert!(matches!(
+            first.downcast_ref::<GeoError>(),
+            Some(GeoError::Missing {
+                file: GeoFile::Mmdb,
+                ..
+            })
+        ));
+        assert!(rules.checked_mmdb.load(Ordering::Acquire));
+        assert!(rules.geoip().is_err());
     }
 }
