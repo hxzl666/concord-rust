@@ -282,11 +282,11 @@ pub(crate) async fn run_work_off_runtime(
             Err(_) => Err("a jq body rewrite ended unexpectedly".to_string()),
         })
     } else {
-        // Through a oneshot, not the `JoinHandle`: a timed-out run's outcome
-        // (and its lease) must drop inside the blocking thread, before the
-        // tracker token `spawn_blocking` holds is released, so a drained
-        // tracker means the pool share is back. An abandoned `JoinHandle`
-        // drops its output whenever the runtime gets to it, after the token.
+        // Through a oneshot, not the `JoinHandle`: once the receiver is
+        // gone, a timed-out run's outcome (and its lease) drops inside the
+        // blocking thread, before the tracker token `spawn_blocking` holds
+        // is released. An abandoned `JoinHandle` drops its output whenever
+        // the runtime gets to it, after the token.
         let (tx, rx) = tokio::sync::oneshot::channel();
         drop(tasks.spawn_blocking(move || {
             let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)));
