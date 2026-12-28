@@ -498,6 +498,20 @@ async fn an_all_dead_group_refuses_a_nested_plain_select_that_exits_direct() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_nested_select_is_live_only_through_its_selected_member() {
+    // The inner select's selected member is a dead named direct; its
+    // unselected proxy is untested, so counts as alive, but must not make
+    // the inner group live for the outer fallback.
+    let rig = Rig::new(&format!(
+        "proxies:\n  - {{name: a, type: direct}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: 1}}\n  - {{name: c, type: direct}}\nproxy-groups:\n  - {{name: inner, type: select, proxies: [a, b]}}\n  - {{name: outer, type: fallback, proxies: [inner, c], url: '{TEST_URL}'}}\n"
+    ));
+    rig.book.get("a").fail.store(true, Ordering::SeqCst);
+    rig.test("a").await;
+    assert_eq!(rig.leaf("outer"), "c");
+    assert_eq!(connects(&rig, "DIRECT"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_deeply_nested_plain_select_chain_still_refuses_a_direct_exit() {
     let mut yaml = String::from("proxies:\n  - {name: a, type: direct}\nproxy-groups:\n");
     yaml.push_str("  - {name: g0, type: select, proxies: [a]}\n");

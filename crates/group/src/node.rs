@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use concord_common::{Outbound, OutboundInfo, OutboundKind};
 
-use crate::group::Group;
+use crate::group::{Group, Policy};
 use crate::health::NodeHealth;
 
 /// A proxy the core builds a connection from, with the results of its tests.
@@ -146,7 +146,8 @@ impl Node {
 
     /// Whether this member can carry traffic at `url`: a leaf by its own
     /// health (a listed DIRECT always can), a nested group by whether any of
-    /// its members can. A group's own health record is never tested, so
+    /// its members can (a nested `select` by its selected member). A group's
+    /// own health record is never tested, so
     /// reading it would call an empty or all-dead nested group alive forever.
     pub fn live_for_lockfree(&self, url: &concord_common::TestUrl) -> bool {
         self.live_with(url, true)
@@ -230,8 +231,17 @@ impl Node {
                         }
                         crate::group::Emptiness::Quarantined => {}
                         crate::group::Emptiness::NotEmpty => {
-                            for member in members.nodes() {
-                                push(member.clone(), &mut inline, &mut depth, &mut spill);
+                            if matches!(group.policy(), Policy::Select { .. }) {
+                                // A select carries traffic only through its
+                                // selected member; an unselected live member
+                                // does not make it live.
+                                if let Some(member) = group.selected_member(&members) {
+                                    push(member, &mut inline, &mut depth, &mut spill);
+                                }
+                            } else {
+                                for member in members.nodes() {
+                                    push(member.clone(), &mut inline, &mut depth, &mut spill);
+                                }
                             }
                         }
                     }

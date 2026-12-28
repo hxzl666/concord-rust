@@ -264,6 +264,32 @@ impl Group {
         &self.parts.empty_fallback
     }
 
+    /// The member a `select` pick would take from `members`, for liveness:
+    /// a nested select is only as live as its selected member. `None` when
+    /// the selection names a quarantined node the pick would refuse.
+    pub(crate) fn selected_member(&self, members: &Members) -> Option<Node> {
+        let Policy::Select { default_selected } = &self.parts.policy else {
+            return None;
+        };
+        let chosen = self
+            .parts
+            .shared
+            .selections
+            .get(&self.parts.name)
+            .or_else(|| Some(default_selected.clone()).filter(|name| !name.is_empty()));
+        if let Some(chosen) = chosen {
+            if let Some(node) = members.find(&chosen) {
+                return Some(node.clone());
+            }
+            if members.ghosts().iter().any(|ghost| ghost.name == chosen)
+                || self.parts.quarantined.contains(&*chosen)
+            {
+                return None;
+            }
+        }
+        members.nodes().first().cloned()
+    }
+
     pub(crate) fn explicit_empty_fallback(&self) -> Option<&Arc<Leaf>> {
         self.parts
             .explicit_fallback

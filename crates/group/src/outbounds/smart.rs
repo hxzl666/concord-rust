@@ -223,7 +223,12 @@ impl Outbounds {
             Stamp::now(),
             members.nodes().iter().map(Node::name),
             tried,
-            |i| matches!(members.nodes().get(i), Some(Node::Leaf(n)) if non_route(n).is_none()),
+            // A direct exit is never the certain route that ends the scan:
+            // the all-dead guard may refuse it, and later members must
+            // still be offered to `has_route`.
+            |i| {
+                matches!(members.nodes().get(i), Some(node @ Node::Leaf(n)) if non_route(n).is_none() && !node.exits_direct())
+            },
         );
         if !self.has_route(&on, &members, &live, meta, host) {
             return None;
