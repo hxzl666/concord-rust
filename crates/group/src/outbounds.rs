@@ -2,7 +2,7 @@ mod build;
 mod select;
 mod smart;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -258,18 +258,51 @@ impl Outbounds {
         }
     }
 
-    /// Whether `name` is `wanted` or a group holding it, however deeply nested.
+    /// Whether `name` is `wanted` or can dial through it: a group holding it
+    /// (members, quarantined members and an explicit `empty-fallback`), or a
+    /// leaf whose `dialer-proxy` leads to it, however deeply nested.
     pub fn reaches(&self, name: &str, wanted: &str) -> bool {
-        fn within(node: &Node, wanted: &str, depth: u32) -> bool {
+        fn within(
+            outbounds: &Outbounds,
+            node: &Node,
+            wanted: &str,
+            seen: &mut HashSet<Arc<str>>,
+        ) -> bool {
             if node.name().as_ref() == wanted {
                 return true;
             }
-            depth > 0
-                && matches!(node, Node::Group(group)
-                    if group.members().nodes().iter().any(|member| within(member, wanted, depth - 1)))
+            match node {
+                Node::Leaf(leaf) => leaf.dialer().is_some_and(|dialer| {
+                    dialer.as_ref() == wanted
+                        || (seen.insert(dialer.clone())
+                            && outbounds
+                                .node(dialer)
+                                .is_some_and(|next| within(outbounds, &next, wanted, seen)))
+                }),
+                Node::Group(group) => {
+                    if !seen.insert(group.name().clone()) {
+                        return false;
+                    }
+                    let members = group.members();
+                    members
+                        .nodes()
+                        .iter()
+                        .any(|member| within(outbounds, member, wanted, seen))
+                        || members
+                            .ghosts()
+                            .iter()
+                            .any(|ghost| ghost.name.as_ref() == wanted)
+                        || group.explicit_empty_fallback().is_some_and(|fallback| {
+                            within(outbounds, &Node::Leaf(fallback.clone()), wanted, seen)
+                        })
+                }
+            }
+        }
+        if name == wanted {
+            return true;
         }
         self.node(name)
-            .is_some_and(|node| within(&node, wanted, 16))
+            .is_some_and(|node| within(self, &node, wanted, &mut HashSet::new()))
     }
 
     pub fn resolve(

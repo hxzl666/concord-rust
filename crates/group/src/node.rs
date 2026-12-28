@@ -9,16 +9,31 @@ use crate::health::NodeHealth;
 pub struct Leaf {
     outbound: Arc<dyn Outbound>,
     provider: Option<Arc<str>>,
+    /// The `dialer-proxy` this leaf dials through, by name.
+    dialer: Option<Arc<str>>,
     health: NodeHealth,
 }
 
 impl Leaf {
     pub fn new(outbound: Arc<dyn Outbound>, provider: Option<Arc<str>>) -> Arc<Leaf> {
+        Self::with_dialer(outbound, provider, None)
+    }
+
+    pub fn with_dialer(
+        outbound: Arc<dyn Outbound>,
+        provider: Option<Arc<str>>,
+        dialer: Option<Arc<str>>,
+    ) -> Arc<Leaf> {
         Arc::new(Leaf {
             outbound,
             provider,
+            dialer,
             health: NodeHealth::default(),
         })
+    }
+
+    pub fn dialer(&self) -> Option<&Arc<str>> {
+        self.dialer.as_ref()
     }
 
     pub fn outbound(&self) -> &Arc<dyn Outbound> {
@@ -97,10 +112,22 @@ impl Node {
         }
     }
 
-    /// A direct outbound the profile listed as a member: it carries a group
-    /// even when a health probe through it failed, since the profile asked
-    /// for direct explicitly.
+    /// The built-in DIRECT/COMPATIBLE a profile listed as a member: it
+    /// carries a group even when a health probe through it failed, since
+    /// the profile asked for direct explicitly. A named `type: direct`
+    /// proxy is health-gated like any other member.
     pub fn is_direct_like(&self) -> bool {
+        matches!(
+            self,
+            Node::Leaf(leaf)
+                if matches!(leaf.info().kind, OutboundKind::Direct | OutboundKind::Compatible)
+                    && matches!(leaf.name().as_ref(), "DIRECT" | "COMPATIBLE")
+        )
+    }
+
+    /// Picking this leaf exits on the host's own address, named `type: direct`
+    /// included. An all-dead group refuses such a pick rather than leaking.
+    pub fn exits_direct(&self) -> bool {
         matches!(
             self,
             Node::Leaf(leaf)

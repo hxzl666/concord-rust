@@ -457,6 +457,32 @@ async fn an_all_dead_group_refuses_and_never_dials_direct() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_all_dead_proxy_group_dials_a_dead_proxy_not_direct() {
+    // A dead proxy may have recovered, and failing through it is not a leak:
+    // health-checked groups still dial one. Only a direct exit is refused.
+    for kind in ["fallback", "url-test", "load-balance", "smart"] {
+        let rig = Rig::new(&format!(
+            "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: 1}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: 2}}\nproxy-groups:\n  - {{name: g, type: {kind}, proxies: [a, b], url: '{TEST_URL}'}}\n"
+        ));
+        for name in ["a", "b"] {
+            rig.book.get(name).fail.store(true, Ordering::SeqCst);
+            rig.test(name).await;
+        }
+        let leaf = rig.leaf("g");
+        assert!(leaf == "a" || leaf == "b", "{kind} picked {leaf}");
+        let env = rig.out.env();
+        let cx = DialCx::new(&env, Initiator::Other, None);
+        let dst = Address::new("example.com", 80);
+        assert!(
+            rig.out.dial_via("g", &cx, &dst).await.is_err(),
+            "{kind} dial"
+        );
+        assert_eq!(connects(&rig, "DIRECT"), 0, "{kind} direct hits");
+        assert_eq!(connects(&rig, "COMPATIBLE"), 0, "{kind} compatible hits");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_explicit_direct_member_still_carries_an_otherwise_dead_group() {
     for kind in ["fallback", "url-test"] {
         let rig = Rig::new(&format!(

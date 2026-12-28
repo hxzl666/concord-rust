@@ -124,15 +124,20 @@ pub(crate) fn items_from_maps(
     let mut items = Vec::with_capacity(selected.len());
     let mut report = LoadReport::default();
     for (index, map) in selected.iter().enumerate() {
+        let mut dialer = None;
         let built = factory
             .build_map(map, &mut |def| {
                 report.provider_node_options(provider, index, def);
+                if !def.common.dialer_proxy.is_empty() {
+                    dialer = Some(Arc::from(def.common.dialer_proxy.as_str()));
+                }
             })
             .map_err(|err| format!("proxy {index} error: {err}"))?;
         match built {
-            Built::Node(outbound) => items.push(Item::Live(Node::Leaf(Leaf::new(
+            Built::Node(outbound) => items.push(Item::Live(Node::Leaf(Leaf::with_dialer(
                 outbound,
                 Some(provider.clone()),
+                dialer,
             )))),
             Built::Quarantined { name, kind, reason } => {
                 report.quarantined_node(Some((provider, index)), &name, &reason);

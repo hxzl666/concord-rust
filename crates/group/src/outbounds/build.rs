@@ -312,7 +312,9 @@ impl Outbounds {
             let (name, entry) = match factory.build_def(&def) {
                 Ok(outbound) => {
                     let name = outbound.info().name.clone();
-                    (name, Entry::Leaf(Leaf::new(outbound, None)))
+                    let dialer = (!def.common.dialer_proxy.is_empty())
+                        .then(|| Arc::from(def.common.dialer_proxy.as_str()));
+                    (name, Entry::Leaf(Leaf::with_dialer(outbound, None, dialer)))
                 }
                 Err(failure) => {
                     profile

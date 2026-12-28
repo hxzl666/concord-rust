@@ -252,6 +252,12 @@ impl Group {
         &self.parts.empty_fallback
     }
 
+    pub(crate) fn explicit_empty_fallback(&self) -> Option<&Arc<Leaf>> {
+        self.parts
+            .explicit_fallback
+            .then_some(&self.parts.empty_fallback)
+    }
+
     /// Whether any member can carry traffic at `url`, recursing into nested
     /// groups. An emptied group counts only when its `empty-fallback` was
     /// written in the profile.
@@ -601,8 +607,9 @@ impl Group {
         // that would exit direct is refused: that is how an all-dead group
         // used to leak on the host's own address. A dead proxy member is
         // still dialed; it may have recovered, and failing through it is
-        // not a leak. A DIRECT or COMPATIBLE member the profile listed is
-        // alive here, so an explicit direct member still carries the group.
+        // not a leak. A built-in DIRECT or COMPATIBLE member the profile
+        // listed is alive here, so it still carries the group; a named
+        // `type: direct` member is health-gated and refused when dead.
         let any_alive = self.any_alive(members);
         let all_dead = |shown: Arc<str>| Pick::Rejected {
             reason: Arc::from(format!(
@@ -643,21 +650,31 @@ impl Group {
             }
             Policy::UrlTest { tolerance } => {
                 let picked = self.url_test_pick(members, *tolerance);
-                if !any_alive && picked.is_direct_like() {
+                if !any_alive && picked.exits_direct() {
                     return all_dead(first.name().clone());
                 }
                 Pick::Node(picked)
             }
             Policy::Smart { .. } => {
+                let epoch = self.health_watch.epoch();
                 let index = self
                     .smart
                     .as_ref()
                     .map_or(0, |owner| owner.pick(self, members, flow, host, touch));
                 // The scorer's first choice stands even when a test round
                 // has marked it dead: the redial takes the next member, and
-                // `now` keeps naming the first choice until ejection.
-                let picked = nodes.get(index).unwrap_or(first);
-                if !any_alive && picked.is_direct_like() {
+                // `now` keeps naming the first choice until ejection. A
+                // health record landing mid-pick is the exception: the
+                // scorer read stale health, so recheck against the live set.
+                let picked = if self.health_watch.epoch() != epoch {
+                    match self.live_index(members, index) {
+                        Some(live) => nodes.get(live).unwrap_or(first),
+                        None => nodes.get(index).unwrap_or(first),
+                    }
+                } else {
+                    nodes.get(index).unwrap_or(first)
+                };
+                if !any_alive && picked.exits_direct() {
                     all_dead(first.name().clone())
                 } else {
                     Pick::Node(picked.clone())
@@ -680,7 +697,7 @@ impl Group {
                 }
                 match nodes.iter().find(|node| node.live_for(url)) {
                     Some(node) => Pick::Node(node.clone()),
-                    None if first.is_direct_like() => all_dead(first.name().clone()),
+                    None if first.exits_direct() => all_dead(first.name().clone()),
                     None => Pick::Node(first.clone()),
                 }
             }
@@ -690,7 +707,7 @@ impl Group {
                     Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
                     None => {
                         let picked = nodes.get(index).unwrap_or(first);
-                        if picked.is_direct_like() {
+                        if picked.exits_direct() {
                             all_dead(first.name().clone())
                         } else {
                             Pick::Node(picked.clone())

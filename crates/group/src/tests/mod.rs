@@ -26,7 +26,7 @@ use concord_common::{
     InboundKind, Initiator, IpVersion, LookupIps, Network, Outbound, OutboundInfo, OutboundKind,
     PacketSession, ResourcePhase, SockOpts, SocketFactory,
 };
-use concord_config::proxy::{Capabilities, ProxyDef, ProxyParse, parse_proxy};
+use concord_config::proxy::{Capabilities, ProxyDef, ProxyKind, ProxyParse, parse_proxy};
 use concord_config::{LoadOptions, Profile, load_str};
 use concord_download::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
 use concord_platform::HomeDir;
@@ -173,8 +173,8 @@ pub struct FakeFactory {
 }
 
 impl FakeFactory {
-    fn node(&self, name: &str) -> Arc<dyn Outbound> {
-        FakeNode::outbound(name, OutboundKind::Shadowsocks, true, self.book.get(name))
+    fn node(&self, name: &str, kind: OutboundKind) -> Arc<dyn Outbound> {
+        FakeNode::outbound(name, kind, true, self.book.get(name))
     }
 }
 
@@ -193,7 +193,12 @@ impl NodeFactory for FakeFactory {
     }
 
     fn build_def(&self, def: &ProxyDef) -> Result<Arc<dyn Outbound>, BuildFailure> {
-        let outbound = self.node(&def.name);
+        let kind = match def.kind {
+            ProxyKind::Direct(_) => OutboundKind::Direct,
+            ProxyKind::Reject(_) => OutboundKind::Reject,
+            _ => OutboundKind::Shadowsocks,
+        };
+        let outbound = self.node(&def.name, kind);
         if !def.common.dialer_proxy.is_empty() {
             *lock(&self.book.get(&def.name).dialer) = Some(def.common.dialer_proxy.clone());
         }
