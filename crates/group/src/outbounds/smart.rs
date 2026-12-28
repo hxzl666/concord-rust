@@ -282,9 +282,9 @@ impl Outbounds {
     ) -> bool {
         // The same guard the redial walks with: a candidate the redial
         // would refuse is not a reason to cut the first attempt short.
-        // Computed only for a direct exit that is not live at the group's
-        // URL (a live one means no group on the chain is all-dead), so the
-        // common precheck stays off the health locks.
+        // Computed only for a direct exit that is not live at every chain
+        // group's URL (a live one means no group on the chain is all-dead),
+        // so the common precheck stays off the health locks.
         let mut refuse_direct: Option<Option<Arc<str>>> = None;
         order.iter().any(|&index| {
             let Some(node) = members.nodes().get(index) else {
@@ -295,6 +295,12 @@ impl Outbounds {
             else {
                 return false;
             };
+            if !matches!(
+                leaf.info().kind,
+                OutboundKind::Direct | OutboundKind::Compatible
+            ) {
+                return true;
+            }
             // Live at every chain group's URL means none of them is
             // all-dead; each group judges by its own URL.
             let live_everywhere = on
@@ -304,11 +310,7 @@ impl Outbounds {
                 .iter()
                 .filter_map(|name| self.chain_group(name))
                 .all(|group| node.live_for_lockfree(group.url()));
-            if !matches!(
-                leaf.info().kind,
-                OutboundKind::Direct | OutboundKind::Compatible
-            ) || live_everywhere
-            {
+            if live_everywhere {
                 return true;
             }
             let refuse = refuse_direct
