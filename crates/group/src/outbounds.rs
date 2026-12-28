@@ -258,6 +258,20 @@ impl Outbounds {
         }
     }
 
+    /// Whether `name` is `wanted` or a group holding it, however deeply nested.
+    pub fn reaches(&self, name: &str, wanted: &str) -> bool {
+        fn within(node: &Node, wanted: &str, depth: u32) -> bool {
+            if node.name().as_ref() == wanted {
+                return true;
+            }
+            depth > 0
+                && matches!(node, Node::Group(group)
+                    if group.members().nodes().iter().any(|member| within(member, wanted, depth - 1)))
+        }
+        self.node(name)
+            .is_some_and(|node| within(&node, wanted, 16))
+    }
+
     pub fn resolve(
         &self,
         name: &str,

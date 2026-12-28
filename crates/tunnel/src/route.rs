@@ -19,7 +19,7 @@ use concord_rules::{MatchCtx, RouteProgram, RuleRef, Run, Step};
 use rand::seq::IndexedRandom;
 use tokio::time::timeout;
 
-use crate::flow::FlowState;
+use crate::flow::{FlowState, MeshUse};
 use crate::runtime::{LiveOptions, Runtime};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -384,6 +384,20 @@ fn mesh_decision(
     Decision::of(&runtime.outbounds, TAILSCALE, resolved, Some(rule))
 }
 
+/// A barred flow refused by a group holding the network's policy node is refused
+/// by that policy, whatever the group's own reason was.
+fn barred_refusal(
+    runtime: &Runtime,
+    flow: &FlowState,
+    target: &str,
+    resolved: &Resolved,
+) -> Option<io::Error> {
+    (flow.mesh_use == MeshUse::Barred
+        && matches!(resolved, Resolved::Rejected(_))
+        && runtime.outbounds.reaches(target, TAILSCALE))
+    .then(|| CoreError::BarredNode(TAILSCALE.to_string()).into())
+}
+
 fn resolve_named(
     runtime: &Runtime,
     flow: &FlowState,
@@ -392,6 +406,9 @@ fn resolve_named(
     name: &str,
 ) -> io::Result<Decision> {
     let resolved = runtime.outbounds.resolve(name, &flow.meta, host_key, touch);
+    if let Some(err) = barred_refusal(runtime, flow, name, &resolved) {
+        return Err(err);
+    }
     Decision::of(&runtime.outbounds, name, resolved, None)
 }
 
@@ -498,6 +515,9 @@ async fn walk_rules<'a>(
                 } else {
                     candidate
                 };
+                if let Some(err) = barred_refusal(runtime, flow, target, &resolved) {
+                    return Err(err);
+                }
                 let matched = matched_rule(&runtime.program, rule);
                 return Decision::of(&runtime.outbounds, target, resolved, Some(matched));
             }
