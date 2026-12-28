@@ -295,10 +295,19 @@ impl Outbounds {
             else {
                 return false;
             };
+            // Live at every chain group's URL means none of them is
+            // all-dead; each group judges by its own URL.
+            let live_everywhere = on
+                .chain
+                .get(on.position..)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|name| self.chain_group(name))
+                .all(|group| node.live_for_lockfree(group.url()));
             if !matches!(
                 leaf.info().kind,
                 OutboundKind::Direct | OutboundKind::Compatible
-            ) || node.live_for_lockfree(on.group.url())
+            ) || live_everywhere
             {
                 return true;
             }

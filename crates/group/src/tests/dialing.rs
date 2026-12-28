@@ -569,6 +569,53 @@ async fn a_smart_redial_never_falls_back_to_a_dead_direct_member() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_smart_budget_checks_the_outer_groups_url_too() {
+    // The outer fallback judges by its own URL: live at the smart group's
+    // URL does not make a refused redial candidate routable.
+    let outer_url = "http://example.org/generate_204";
+    let rig = Rig::new(&format!(
+        "proxies:\n  - {{name: x, type: socks5, server: 127.0.0.1, port: 1080}}\n  - {{name: a, type: socks5, server: 127.0.0.1, port: 1081}}\n  - {{name: b, type: direct}}\nproxy-groups:\n  - {{name: g, type: select, proxies: [b, a]}}\n  - {{name: s, type: smart, proxies: [x, g], url: '{TEST_URL}'}}\n  - {{name: outer, type: fallback, proxies: [s], url: '{outer_url}'}}\n"
+    ));
+    for (name, url, alive) in [
+        ("a", TEST_URL, true),
+        ("a", outer_url, false),
+        ("b", outer_url, false),
+        ("x", TEST_URL, false),
+        ("x", outer_url, false),
+    ] {
+        rig.out.node(name).unwrap().health().record(
+            crate::health::History::Configured,
+            &key(url),
+            if alive {
+                completed(50)
+            } else {
+                crate::health::ProbeResult::Failed
+            },
+        );
+    }
+    let Resolved::Route { chain, .. } = rig.resolve("outer") else {
+        panic!("dead proxy still dials");
+    };
+    let member = rig.out.smart_member(&chain).unwrap();
+    assert_eq!(member.as_ref(), "x");
+    assert!(
+        rig.out
+            .smart_retry(
+                &chain,
+                &Rig::flow("example.com"),
+                None,
+                std::slice::from_ref(&member)
+            )
+            .is_none()
+    );
+    assert_eq!(
+        rig.out
+            .smart_attempt_budget(&chain, &Rig::flow("example.com"), None, &[member]),
+        None
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn reaches_follows_a_dialer_proxy_into_a_group() {
     let rig = Rig::new(
         "proxies:\n  - {name: TAILSCALE, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: x, type: socks5, server: 127.0.0.1, port: 2, dialer-proxy: g}\n  - {name: y, type: socks5, server: 127.0.0.1, port: 3, dialer-proxy: x}\nproxy-groups:\n  - {name: g, type: select, proxies: [TAILSCALE]}\n  - {name: empty, type: fallback, include-all-proxies: true, filter: zzz, empty-fallback: x}\n",
