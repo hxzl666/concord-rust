@@ -82,6 +82,8 @@ pub(crate) struct GroupParts {
     pub name: Arc<str>,
     pub policy: Policy,
     pub url: TestUrl,
+    /// The profile wrote `url:`; a select group without one is not health-gated.
+    pub explicit_url: bool,
     pub expected_text: String,
     pub expected: StatusRanges,
     pub disable_udp: bool,
@@ -619,7 +621,7 @@ impl Group {
                     .or_else(|| Some(default_selected.clone()).filter(|name| !name.is_empty()));
                 if let Some(chosen) = chosen {
                     if let Some(node) = members.find(&chosen) {
-                        if !any_alive {
+                        if !any_alive && self.parts.explicit_url {
                             return all_dead(node.name().clone());
                         }
                         return Pick::Node(node.clone());
@@ -634,7 +636,7 @@ impl Group {
                         };
                     }
                 }
-                if !any_alive {
+                if !any_alive && self.parts.explicit_url {
                     return all_dead(first.name().clone());
                 }
                 Pick::Node(first.clone())

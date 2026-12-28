@@ -424,7 +424,7 @@ impl Engine {
             ProfileSource::Text(bytes) => (
                 apply::Source::Replacement {
                     bytes,
-                    persist: false,
+                    persist: true,
                 },
                 None,
             ),

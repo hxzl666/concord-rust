@@ -231,6 +231,7 @@ impl Builder<'_> {
             name: Arc::from(def.name.as_str()),
             policy,
             url,
+            explicit_url: def.url.is_some(),
             expected_text: def.expected_status.clone(),
             expected,
             disable_udp: def.disable_udp,
