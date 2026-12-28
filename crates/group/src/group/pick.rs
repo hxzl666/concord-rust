@@ -134,7 +134,7 @@ impl Group {
             )),
             shown,
         };
-        let pick = match &self.parts.policy {
+        match &self.parts.policy {
             Policy::Select { default_selected } => {
                 let chosen = self
                     .parts
@@ -225,8 +225,7 @@ impl Group {
                 reason: Arc::from("relay groups are not supported by this core"),
                 shown: Arc::from(""),
             },
-        };
-        pick
+        }
     }
     /// `index` when that member is live, else the first live member's index,
     /// else `None`. Cached by health epoch and members id: a member dying
