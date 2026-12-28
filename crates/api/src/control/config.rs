@@ -66,13 +66,16 @@ impl Control {
         origin: Origin,
         started: StartedProfile,
     ) -> Result<ConfigApplyResult, ApiError> {
+        // The ticket is taken before queueing: a reload that waits out a
+        // shutdown and a new init belongs to the lifetime it arrived in.
+        let ticket = self.life_ticket()?;
         let reloading = self.profile_reload.clone().lock_owned().await;
         let started = match started {
             StartedProfile::File(path) => ProfileOrigin::File(path),
             StartedProfile::Inline(bytes) => ProfileOrigin::Inline(bytes),
             StartedProfile::Working => ProfileOrigin::Working,
         };
-        self.reload_locked(origin, Reload::Started, Some(started), reloading)
+        self.reload_locked(ticket, origin, Reload::Started, Some(started), reloading)
             .await
     }
 
@@ -101,18 +104,20 @@ impl Control {
         origin: Origin,
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
+        let ticket = self.life_ticket()?;
         let reloading = self.profile_reload.clone().lock_owned().await;
-        self.reload_locked(origin, reload, None, reloading).await
+        self.reload_locked(ticket, origin, reload, None, reloading)
+            .await
     }
 
     async fn reload_locked(
         &self,
+        ticket: LifeTicket,
         origin: Origin,
         reload: Reload,
         started_override: Option<ProfileOrigin>,
         reloading: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<ConfigApplyResult, ApiError> {
-        let ticket = self.life_ticket()?;
         self.require_initialized()?;
         if self.host_owned() {
             return Err(ApiError::unsupported_capability(
