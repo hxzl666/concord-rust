@@ -204,7 +204,7 @@ pub fn dispatch(argv: Vec<String>, env: &EnvDefaults) -> Result<Dispatch, String
         return parse_cli(argv.into_iter().skip(1), env).map(Dispatch::Cli);
     }
     if first.starts_with('-') {
-        return parse_cli(argv.into_iter(), env).map(Dispatch::Cli);
+        return parse_cli(argv, env).map(Dispatch::Cli);
     }
     Ok(Dispatch::Embedded {
         address: first.clone(),

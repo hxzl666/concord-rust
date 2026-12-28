@@ -287,9 +287,7 @@ impl WsClient {
     fn wait_json_containing(&mut self, needle: &str, within: Duration) -> Option<Value> {
         let deadline = Instant::now() + within;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            let Some(frame) = self.read_text(left) else {
-                return None;
-            };
+            let frame = self.read_text(left)?;
             if frame.contains(needle) {
                 return serde_json::from_str(&frame).ok();
             }

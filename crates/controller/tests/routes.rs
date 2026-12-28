@@ -58,7 +58,7 @@ struct EnvRestore {
 impl Drop for EnvRestore {
     fn drop(&mut self) {
         // SAFETY: serialized by the test's environment lock.
-        #[allow(unsafe_code)]
+        #[allow(unsafe_code, reason = "test sets process env under a lock")]
         unsafe {
             match &self.prev {
                 Some(v) => std::env::set_var(self.key, v),
@@ -104,7 +104,7 @@ impl Rig {
                 prev: std::env::var_os("SAFE_PATHS"),
             };
             // SAFETY: serialized by SAFE_PATHS_ENV_LOCK.
-            #[allow(unsafe_code)]
+            #[allow(unsafe_code, reason = "test sets process env under a lock")]
             unsafe {
                 if safe_paths.is_empty() {
                     std::env::remove_var("SAFE_PATHS");
@@ -867,7 +867,7 @@ async fn the_insecure_controller_opt_in_serves_a_non_loopback_address_without_a_
         prev: std::env::var_os("CONCORD_ALLOW_INSECURE_CONTROLLER"),
     };
     // SAFETY: serialized by INSECURE_CONTROLLER_ENV_LOCK with the other controller env test.
-    #[allow(unsafe_code)]
+    #[allow(unsafe_code, reason = "test sets process env under a lock")]
     unsafe {
         std::env::set_var("CONCORD_ALLOW_INSECURE_CONTROLLER", "1");
     }

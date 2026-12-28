@@ -111,6 +111,7 @@ fn send_sig(child: &Child, sig: i32) {
         unsafe_code,
         reason = "sending a test signal to a child process we spawned"
     )]
+    // SAFETY: child is a process this test spawned; kill only signals it.
     unsafe {
         libc::kill(child.id() as libc::pid_t, sig);
     }
