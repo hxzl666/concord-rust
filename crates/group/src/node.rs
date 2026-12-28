@@ -148,7 +148,15 @@ impl Node {
     /// health (a listed DIRECT always can), a nested group by whether any of
     /// its members can. A group's own health record is never tested, so
     /// reading it would call an empty or all-dead nested group alive forever.
+    pub fn live_for_lockfree(&self, url: &concord_common::TestUrl) -> bool {
+        self.live_with(url, true)
+    }
+
     pub fn live_for(&self, url: &concord_common::TestUrl) -> bool {
+        self.live_with(url, false)
+    }
+
+    fn live_with(&self, url: &concord_common::TestUrl, lockfree: bool) -> bool {
         // Iterative with a visited set: nesting depth is the profile's, and
         // a depth cap would call a live member dead past it.
         let mut stack = vec![self.clone()];
@@ -156,7 +164,13 @@ impl Node {
         while let Some(node) = stack.pop() {
             match node {
                 Node::Leaf(_) => {
-                    if node.is_direct_like() || node.health().alive_for(url) {
+                    if node.is_direct_like()
+                        || if lockfree {
+                            node.health().alive_for_lockfree(url)
+                        } else {
+                            node.health().alive_for(url)
+                        }
+                    {
                         return true;
                     }
                 }

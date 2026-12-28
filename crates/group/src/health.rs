@@ -127,6 +127,10 @@ impl HealthWatch {
 pub struct NodeHealth {
     inner: Mutex<Inner>,
     watchers: Mutex<Vec<(Weak<HealthWatch>, usize)>>,
+    /// Lock-free mirror of the alive flags, for prechecks that must not
+    /// take the health lock.
+    alive_global: AtomicBool,
+    alive_extra: arc_swap::ArcSwap<HashMap<TestUrl, bool>>,
 }
 
 impl Default for NodeHealth {
@@ -138,6 +142,8 @@ impl Default for NodeHealth {
                 extra: HashMap::new(),
             }),
             watchers: Mutex::new(Vec::new()),
+            alive_global: AtomicBool::new(true),
+            alive_extra: arc_swap::ArcSwap::from_pointee(HashMap::new()),
         }
     }
 }
@@ -183,6 +189,13 @@ impl NodeHealth {
         #[cfg(test)]
         LOCK_CALLS.with(|calls| calls.set(calls.get() + 1));
         lock(&self.inner)
+    }
+
+    pub fn alive_for_lockfree(&self, url: &TestUrl) -> bool {
+        match self.alive_extra.load().get(url) {
+            Some(alive) => *alive,
+            None => self.alive_global.load(Ordering::Acquire),
+        }
     }
 
     pub fn alive_for(&self, url: &TestUrl) -> bool {
@@ -301,6 +314,14 @@ impl NodeHealth {
                 delay: if matched { delay } else { 0 },
                 ..record
             });
+            self.alive_global.store(alive, Ordering::Release);
+            self.alive_extra.store(Arc::new(
+                inner
+                    .extra
+                    .iter()
+                    .map(|(url, state)| (url.clone(), state.alive))
+                    .collect(),
+            ));
         }
         let mut watchers = lock(&self.watchers);
         let mut index = 0;

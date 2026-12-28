@@ -2,7 +2,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use concord_common::{CoreError, FlowMeta, Network, is_refused};
+use concord_common::{CoreError, FlowMeta, Network, OutboundKind, is_refused};
 use concord_platform::is_local_exhaustion;
 
 use super::{Chains, Outbounds, Resolved, non_route};
@@ -225,7 +225,7 @@ impl Outbounds {
             tried,
             |i| matches!(members.nodes().get(i), Some(Node::Leaf(n)) if non_route(n).is_none()),
         );
-        if !self.has_route(&members, &live, meta, host) {
+        if !self.has_route(&on, &members, &live, meta, host) {
             return None;
         }
         on.owner.state().connect_budget(on.member)
@@ -255,20 +255,60 @@ impl Outbounds {
         self.route_through(&on, &members, order, meta, host, Touch::Yes)
     }
 
+    /// The all-dead direct guard of the smart group and every group
+    /// outside it, for a walk of a candidate alone.
+    fn refuse_direct(&self, on: &OnChain<'_>) -> Option<Arc<str>> {
+        on.chain
+            .get(on.position..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|name| self.chain_group(name))
+            .find(|group| group.all_dead_health_gated_now())
+            .map(|group| {
+                Arc::from(format!(
+                    "every member of group {} is unavailable",
+                    group.name()
+                ))
+            })
+    }
+
     fn has_route(
         &self,
+        on: &OnChain<'_>,
         members: &Members,
         order: &[usize],
         meta: &FlowMeta,
         host: Option<&str>,
     ) -> bool {
+        // The same guard the redial walks with: a candidate the redial
+        // would refuse is not a reason to cut the first attempt short.
+        // Computed only for a direct exit that is not live at the group's
+        // URL (a live one means no group on the chain is all-dead), so the
+        // common precheck stays off the health locks.
+        let mut refuse_direct: Option<Option<Arc<str>>> = None;
         order.iter().any(|&index| {
-            members.nodes().get(index).is_some_and(|node| {
-                matches!(
-                    self.walk_with(node.clone(), meta, host, Touch::No, Chains::Skip, None),
-                    Resolved::Route { .. }
-                )
-            })
+            let Some(node) = members.nodes().get(index) else {
+                return false;
+            };
+            let Resolved::Route { leaf, .. } =
+                self.walk_with(node.clone(), meta, host, Touch::No, Chains::Skip, None)
+            else {
+                return false;
+            };
+            if !matches!(
+                leaf.info().kind,
+                OutboundKind::Direct | OutboundKind::Compatible
+            ) || node.live_for_lockfree(on.group.url())
+            {
+                return true;
+            }
+            let refuse = refuse_direct
+                .get_or_insert_with(|| self.refuse_direct(on))
+                .clone();
+            matches!(
+                self.walk_with(node.clone(), meta, host, Touch::No, Chains::Skip, refuse),
+                Resolved::Route { .. }
+            )
         })
     }
 
@@ -283,19 +323,9 @@ impl Outbounds {
         touch: Touch,
     ) -> Option<(Resolved, Arc<str>)> {
         let outer = on.chain.get(on.position..).unwrap_or_default();
-        // The redial walks the candidate alone, so the all-dead guard of
-        // the smart group and every group outside it is carried in: a
-        // dead direct member is not a redial's way out.
-        let refuse_direct = outer
-            .iter()
-            .filter_map(|name| self.chain_group(name))
-            .find(|group| group.all_dead_health_gated_now())
-            .map(|group| {
-                Arc::from(format!(
-                    "every member of group {} is unavailable",
-                    group.name()
-                ))
-            });
+        // The redial walks the candidate alone, so the guard is carried
+        // in: a dead direct member is not a redial's way out.
+        let refuse_direct = self.refuse_direct(on);
         for index in order {
             let Some(node) = members.nodes().get(index) else {
                 continue;

@@ -550,9 +550,20 @@ async fn a_smart_redial_never_falls_back_to_a_dead_direct_member() {
         assert_eq!(member.as_ref(), "a", "{group}");
         assert!(
             rig.out
-                .smart_retry(&chain, &Rig::flow("example.com"), None, &[member])
+                .smart_retry(
+                    &chain,
+                    &Rig::flow("example.com"),
+                    None,
+                    std::slice::from_ref(&member)
+                )
                 .is_none(),
             "{group}: redial must not exit through dead direct b"
+        );
+        assert_eq!(
+            rig.out
+                .smart_attempt_budget(&chain, &Rig::flow("example.com"), None, &[member]),
+            None,
+            "{group}: no budget when the only redial candidate is refused"
         );
     }
 }
