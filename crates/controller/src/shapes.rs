@@ -1171,7 +1171,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             parse_connection_id("ABCDEF01-2345-4000-8000-678900000000"),
-            Some(0xabcdef01_2345_6789)
+            Some(0xabcd_ef01_2345_6789)
         );
     }
 
