@@ -7,6 +7,15 @@
 - `GET /configs` now uses mihomo's `geox-url` keys (`geo-ip`/`mmdb`/`asn`/`geo-site`) and omits zero-value
   `tun.mtu`/`tun.strict-route` plus unimplemented `tun.auto-redirect`, matching mihomo's display shape.
 - Sparse connection records omit `dscp` when it is zero; non-zero values still serialize.
+- Resource downloads go `DIRECT` unless a proxy is named; an explicit group `interval: 0` (any key case)
+  disables periodic checks instead of defaulting to 300.
+- Handed-over system DNS servers win over platform DHCP upstreams; a DNS fallback GeoIP filter fetches the
+  MMDB it needs and reports the outcome.
+- A `PUT /configs` payload replaces the working `config.yaml` and is what later reloads read; an inline
+  startup profile still never touches it.
+- Groups: a plain `select` without `url:` is not health-gated; an all-dead health-checked group dials a dead
+  proxy but refuses a direct exit; a smart group's first choice stands until ejection; a barred flow through
+  a group holding `TAILSCALE` reports the barred node.
 
 ## 0.2.0
 
