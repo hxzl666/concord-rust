@@ -37,6 +37,9 @@ pub enum Reload {
 struct CommitMeta {
     loads: bool,
     new_source: Option<ProfileOrigin>,
+    /// Held until settle, so a reload cancelled after hand-over still
+    /// blocks the next reload until its origin has landed.
+    reloading: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 fn core_options(options: Options) -> CoreOptions {
@@ -62,13 +65,13 @@ impl Control {
         origin: Origin,
         started: StartedProfile,
     ) -> Result<ConfigApplyResult, ApiError> {
-        let _reloading = self.profile_reload.lock().await;
+        let reloading = self.profile_reload.clone().lock_owned().await;
         *lock(&self.profile_source) = Some(match started {
             StartedProfile::File(path) => ProfileOrigin::File(path),
             StartedProfile::Inline(bytes) => ProfileOrigin::Inline(bytes),
             StartedProfile::Working => ProfileOrigin::Working,
         });
-        self.reload_locked(origin, Reload::Started).await
+        self.reload_locked(origin, Reload::Started, reloading).await
     }
 
     /// Startup CLI/env overrides for standalone controller settings (`-ext-ctl`, `-ext-ui`, `-secret`).
@@ -96,14 +99,15 @@ impl Control {
         origin: Origin,
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
-        let _reloading = self.profile_reload.lock().await;
-        self.reload_locked(origin, reload).await
+        let reloading = self.profile_reload.clone().lock_owned().await;
+        self.reload_locked(origin, reload, reloading).await
     }
 
     async fn reload_locked(
         &self,
         origin: Origin,
         reload: Reload,
+        reloading: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
         self.require_initialized()?;
@@ -159,7 +163,11 @@ impl Control {
             source,
             params,
             profile_error,
-            CommitMeta { loads, new_source },
+            CommitMeta {
+                loads,
+                new_source,
+                reloading: Some(reloading),
+            },
         )
         .await
     }
@@ -194,6 +202,7 @@ impl Control {
             CommitMeta {
                 loads: false,
                 new_source: None,
+                reloading: None,
             },
         )
         .await
@@ -257,7 +266,11 @@ impl Control {
         host: HostSettings,
         meta: CommitMeta,
     ) {
-        let CommitMeta { loads, new_source } = meta;
+        let CommitMeta {
+            loads,
+            new_source,
+            reloading: _reloading,
+        } = meta;
         match outcome {
             Outcome::Installed { general } => {
                 // In commit order, on the commit's own task: a request
@@ -382,6 +395,7 @@ impl Control {
                     CommitMeta {
                         loads: false,
                         new_source: None,
+                        reloading: None,
                     },
                 )),
             )

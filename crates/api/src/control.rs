@@ -84,7 +84,7 @@ pub struct Control {
     profile_source: Mutex<Option<ProfileOrigin>>,
     /// Serializes profile reloads so the origin written after an install
     /// is the profile that install left in force.
-    profile_reload: tokio::sync::Mutex<()>,
+    profile_reload: std::sync::Arc<tokio::sync::Mutex<()>>,
     #[cfg(unix)]
     fds: AdoptedFds,
 }
@@ -136,7 +136,7 @@ impl Control {
                 controller: watch::Sender::new(ControllerSettings::default()),
                 controller_overrides: Mutex::new(ControllerOverrides::default()),
                 profile_source: Mutex::new(None),
-                profile_reload: tokio::sync::Mutex::new(()),
+                profile_reload: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                 #[cfg(unix)]
                 fds: AdoptedFds::default(),
             }
