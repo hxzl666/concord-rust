@@ -3232,7 +3232,11 @@ rules:
     }
 
     let ok = rig
-        .call("PATCH", "/configs", Some(json!({ "geo-update-interval": 12 })))
+        .call(
+            "PATCH",
+            "/configs",
+            Some(json!({ "geo-update-interval": 12 })),
+        )
         .await;
     assert_eq!(ok.status, 204, "{}", ok.body);
     assert_eq!(

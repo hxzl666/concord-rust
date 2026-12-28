@@ -393,10 +393,7 @@ mod tests {
 
     #[test]
     fn dhcp_servers_apply_system_blacklist_and_clear_on_flush() {
-        let platform = StubPlatform::new(
-            vec![addr("1.1.1.1:53"), addr("8.8.8.8:53")],
-            Vec::new(),
-        );
+        let platform = StubPlatform::new(vec![addr("1.1.1.1:53"), addr("8.8.8.8:53")], Vec::new());
         let dyn_platform: Arc<dyn Platform> = platform.clone();
         let system = Arc::new(SystemServers::new(Arc::clone(&dyn_platform)));
         let dhcp = DhcpServers::new(dyn_platform, Arc::clone(&system), "wan".to_string());

@@ -320,7 +320,11 @@ async fn config_patch_rejects_non_positive_and_overflow_geo_update_interval() {
             .unwrap_err();
         assert_eq!(err.data.kind(), "invalid_params", "bad={bad} err={err:?}");
         assert_eq!(
-            control.config_general(Empty {}).await.unwrap().geo_update_interval,
+            control
+                .config_general(Empty {})
+                .await
+                .unwrap()
+                .geo_update_interval,
             24
         );
     }
@@ -333,7 +337,11 @@ async fn config_patch_rejects_non_positive_and_overflow_geo_update_interval() {
         .await
         .unwrap();
     assert_eq!(
-        control.config_general(Empty {}).await.unwrap().geo_update_interval,
+        control
+            .config_general(Empty {})
+            .await
+            .unwrap()
+            .geo_update_interval,
         6
     );
     control.shutdown().await;

@@ -72,8 +72,10 @@ impl Upstream {
     }
 
     pub fn is_pure_ip(&self) -> bool {
-        matches!(self.scheme, UpstreamScheme::System | UpstreamScheme::Dhcp(_))
-            || self.host.parse::<IpAddr>().is_ok()
+        matches!(
+            self.scheme,
+            UpstreamScheme::System | UpstreamScheme::Dhcp(_)
+        ) || self.host.parse::<IpAddr>().is_ok()
     }
 }
 

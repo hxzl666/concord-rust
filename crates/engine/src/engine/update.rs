@@ -701,7 +701,10 @@ mod tests {
         apply_geox_url(
             &mut urls,
             BTreeMap::from([
-                ("geoip".to_string(), "https://example.test/GeoIP.dat".to_string()),
+                (
+                    "geoip".to_string(),
+                    "https://example.test/GeoIP.dat".to_string(),
+                ),
                 (
                     "geosite".to_string(),
                     "https://example.test/new-GeoSite.dat".to_string(),
@@ -714,7 +717,10 @@ mod tests {
         apply_geox_url(
             &mut urls,
             BTreeMap::from([
-                ("GEOIP".to_string(), "https://example.test/GeoIP.dat".to_string()),
+                (
+                    "GEOIP".to_string(),
+                    "https://example.test/GeoIP.dat".to_string(),
+                ),
                 ("mmdb".to_string(), String::new()),
             ]),
         );
