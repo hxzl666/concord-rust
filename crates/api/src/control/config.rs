@@ -32,6 +32,13 @@ pub enum Reload {
     Started,
 }
 
+/// How a commit settles: whether it loads the profile it installed, and
+/// the origin a reload reads again once it has.
+struct CommitMeta {
+    loads: bool,
+    new_source: Option<ProfileOrigin>,
+}
+
 fn core_options(options: Options) -> CoreOptions {
     CoreOptions {
         test_url: concord_common::TestUrl::new(&options.test_url),
@@ -152,8 +159,7 @@ impl Control {
             source,
             params,
             profile_error,
-            loads,
-            new_source,
+            CommitMeta { loads, new_source },
         )
         .await
     }
@@ -179,8 +185,18 @@ impl Control {
             }
             (None, None) => ProfileSource::Working,
         };
-        self.config_apply_with(ticket, origin, source, params, core_error, false, None)
-            .await
+        self.config_apply_with(
+            ticket,
+            origin,
+            source,
+            params,
+            core_error,
+            CommitMeta {
+                loads: false,
+                new_source: None,
+            },
+        )
+        .await
     }
 
     async fn config_apply_with(
@@ -190,8 +206,7 @@ impl Control {
         source: ProfileSource,
         params: ConfigApplyParams,
         error: impl FnOnce(Failure) -> ApiError,
-        loads: bool,
-        new_source: Option<ProfileOrigin>,
+        meta: CommitMeta,
     ) -> Result<ConfigApplyResult, ApiError> {
         self.require_initialized()?;
         let _answering = self.engine.hold_first_loads();
@@ -208,7 +223,7 @@ impl Control {
                     options: core_options(params.options),
                 },
                 host_credential,
-                Some(self.on_committed(ticket, host, loads, new_source)),
+                Some(self.on_committed(ticket, host, meta)),
             )
             .await
             .map_err(error)?;
@@ -222,13 +237,12 @@ impl Control {
         &self,
         ticket: LifeTicket,
         host: HostSettings,
-        loads: bool,
-        new_source: Option<ProfileOrigin>,
+        meta: CommitMeta,
     ) -> OnCommitted {
         let control = self.this.clone();
         Box::new(move |outcome| {
             if let Some(control) = control.upgrade() {
-                control.settle(ticket, outcome, host, loads, new_source);
+                control.settle(ticket, outcome, host, meta);
             }
         })
     }
@@ -241,9 +255,9 @@ impl Control {
         ticket: LifeTicket,
         outcome: Outcome<'_>,
         host: HostSettings,
-        loads: bool,
-        new_source: Option<ProfileOrigin>,
+        meta: CommitMeta,
     ) {
+        let CommitMeta { loads, new_source } = meta;
         match outcome {
             Outcome::Installed { general } => {
                 // In commit order, on the commit's own task: a request
@@ -362,7 +376,14 @@ impl Control {
                 ticket,
                 origin,
                 request,
-                Some(self.on_committed(ticket, host, false, None)),
+                Some(self.on_committed(
+                    ticket,
+                    host,
+                    CommitMeta {
+                        loads: false,
+                        new_source: None,
+                    },
+                )),
             )
             .await
             .map_err(core_error)?;

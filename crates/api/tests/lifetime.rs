@@ -65,6 +65,7 @@ async fn a_reload_that_read_its_profile_before_a_restart_is_refused_in_the_next_
     assert!(made.success());
     let reload = tokio::spawn({
         let control = control.clone();
+        let fifo = fifo.clone();
         async move {
             control
                 .load_started_profile(Origin::Controller, StartedProfile::File(fifo))
@@ -126,6 +127,7 @@ async fn a_started_profile_read_before_the_home_switched_is_refused() {
     assert!(made.success());
     let reload = tokio::spawn({
         let control = control.clone();
+        let fifo = fifo.clone();
         async move {
             control
                 .load_started_profile(Origin::Controller, StartedProfile::File(fifo))
@@ -170,6 +172,7 @@ async fn a_refused_reload_from_the_last_lifetime_leaves_the_next_one_as_it_is() 
     assert!(made.success());
     let reload = tokio::spawn({
         let control = control.clone();
+        let fifo = fifo.clone();
         async move {
             control
                 .load_started_profile(Origin::Controller, StartedProfile::File(fifo))

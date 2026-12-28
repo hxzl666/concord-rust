@@ -24,6 +24,8 @@ use std::io::{self, Read as _, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use concord_common::budget::read_to_vec_bounded;

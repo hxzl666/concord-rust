@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use concord_common::{CoreEvent, CoreOptions, ResourcePhase};
+use concord_common::{CoreEvent, CoreOptions, EventSink, ResourcePhase};
 use concord_platform::NativePlatform;
 use concord_test_support::port_to_bind_later;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -43,13 +43,13 @@ impl Group {
                 if self.parts.explicit_fallback {
                     return Some(Pick::Node(Node::Leaf(self.parts.empty_fallback.clone())));
                 }
-                return Some(Pick::Rejected {
+                Some(Pick::Rejected {
                     reason: Arc::from(format!(
                         "group {} has no available members",
                         self.parts.name
                     )),
                     shown: Arc::from(""),
-                });
+                })
             }
             Emptiness::Quarantined => {
                 let shown = members
@@ -57,15 +57,15 @@ impl Group {
                     .first()
                     .map(|ghost| ghost.name.clone())
                     .unwrap_or_default();
-                return Some(Pick::Rejected {
+                Some(Pick::Rejected {
                     reason: Arc::from(format!(
                         "every node of group {} is not supported by this core",
                         self.parts.name
                     )),
                     shown,
-                });
+                })
             }
-            Emptiness::NotEmpty => return None,
+            Emptiness::NotEmpty => None,
         }
     }
 
