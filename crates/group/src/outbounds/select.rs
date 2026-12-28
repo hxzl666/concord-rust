@@ -96,7 +96,7 @@ impl Outbounds {
             if matches!(target.policy(), Policy::Fallback)
                 && members
                     .find(proxy)
-                    .is_some_and(|node| !node.health().alive_for(target.url()))
+                    .is_some_and(|node| !node.live_for(target.url()))
             {
                 probing = Some(store.probing(target.name()));
             }
@@ -123,7 +123,8 @@ impl Outbounds {
             && let Some(node) = target.members().find(&staged.proxy)
         {
             let (url, expected) = (target.url(), target.expected());
-            self.url_test_node(node, url, expected, PROBE_TIMEOUT, History::Configured)
+            let node = node.probe_leaf().unwrap_or_else(|| node.clone());
+            self.url_test_node(&node, url, expected, PROBE_TIMEOUT, History::Configured)
                 .await;
         }
     }
