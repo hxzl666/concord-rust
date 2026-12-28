@@ -534,6 +534,30 @@ async fn an_empty_fallback_naming_a_dead_member_does_not_carry_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_smart_redial_never_falls_back_to_a_dead_direct_member() {
+    let rig = Rig::new(&format!(
+        "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: 1080}}\n  - {{name: b, type: direct}}\nproxy-groups:\n  - {{name: s, type: smart, proxies: [a, b], url: '{TEST_URL}'}}\n  - {{name: outer, type: fallback, proxies: [s], url: '{TEST_URL}'}}\n"
+    ));
+    rig.book.get("a").fail.store(true, Ordering::SeqCst);
+    rig.book.get("b").fail.store(true, Ordering::SeqCst);
+    rig.test("a").await;
+    rig.test("b").await;
+    for group in ["s", "outer"] {
+        let Resolved::Route { chain, .. } = rig.resolve(group) else {
+            panic!("dead proxy still dials through {group}");
+        };
+        let member = rig.out.smart_member(&chain).unwrap();
+        assert_eq!(member.as_ref(), "a", "{group}");
+        assert!(
+            rig.out
+                .smart_retry(&chain, &Rig::flow("example.com"), None, &[member])
+                .is_none(),
+            "{group}: redial must not exit through dead direct b"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn reaches_follows_a_dialer_proxy_into_a_group() {
     let rig = Rig::new(
         "proxies:\n  - {name: TAILSCALE, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: x, type: socks5, server: 127.0.0.1, port: 2, dialer-proxy: g}\n  - {name: y, type: socks5, server: 127.0.0.1, port: 3, dialer-proxy: x}\nproxy-groups:\n  - {name: g, type: select, proxies: [TAILSCALE]}\n  - {name: empty, type: fallback, include-all-proxies: true, filter: zzz, empty-fallback: x}\n",

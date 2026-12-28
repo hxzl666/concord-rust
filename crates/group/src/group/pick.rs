@@ -19,6 +19,10 @@ impl Group {
 
     /// A health-checked group whose members are all known dead. The walk
     /// refuses a direct exit through such a group; a dead proxy still dials.
+    pub(crate) fn all_dead_health_gated_now(&self) -> bool {
+        self.all_dead_health_gated(&self.members())
+    }
+
     fn all_dead_health_gated(&self, members: &Arc<Members>) -> bool {
         matches!(
             self.parts.policy,

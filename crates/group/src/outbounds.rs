@@ -284,7 +284,7 @@ impl Outbounds {
         chains: Chains,
     ) -> Resolved {
         match self.lookup(name) {
-            Some(Found::Node(node)) => self.walk_with(node, flow, host, touch, chains),
+            Some(Found::Node(node)) => self.walk_with(node, flow, host, touch, chains, None),
             Some(Found::Ghost(ghost)) => Resolved::Rejected(Arc::from(format!(
                 "proxy {} is not supported by this core: {}",
                 ghost.name, ghost.reason
@@ -300,15 +300,22 @@ impl Outbounds {
         host: Option<&str>,
         touch: Touch,
     ) -> Resolved {
-        self.walk_with(start, flow, host, touch, Chains::Build)
+        self.walk_with(start, flow, host, touch, Chains::Build, None)
     }
 
     pub(crate) fn udp_of(&self, node: &Node) -> bool {
         let flow = dummy_flow(Address::new("", 0), Network::Tcp);
-        self.walk_nodes(node.clone(), &flow, None, Touch::No, |node| match node {
-            Node::Leaf(leaf) => Break(leaf.info().udp),
-            Node::Group(group) => group.udp_decision().map_or(Continue(group), Break),
-        })
+        self.walk_nodes(
+            node.clone(),
+            &flow,
+            None,
+            Touch::No,
+            None,
+            |node| match node {
+                Node::Leaf(leaf) => Break(leaf.info().udp),
+                Node::Group(group) => group.udp_decision().map_or(Continue(group), Break),
+            },
+        )
         .unwrap_or(false)
     }
 
@@ -319,6 +326,7 @@ impl Outbounds {
         flow: &FlowMeta,
         host: Option<&str>,
         touch: Touch,
+        refuse_direct: Option<Arc<str>>,
         mut visit: impl FnMut(Node) -> ControlFlow<T, Arc<Group>>,
     ) -> Result<T, Arc<str>> {
         // Cycles are refused at load, as mihomo does, so a walk visits each entry at most once.
@@ -327,7 +335,7 @@ impl Outbounds {
         // leak on the host's own address. A listed built-in DIRECT and an
         // explicit `empty-fallback` still carry it. Checked here, on the
         // leaf the walk actually reaches, so nested picks cannot diverge.
-        let mut refuse_direct: Option<Arc<str>> = None;
+        let mut refuse_direct = refuse_direct;
         let mut via_empty_fallback = false;
         for _ in 0..=self.table.len() {
             if matches!(node, Node::Leaf(_))
@@ -367,11 +375,13 @@ impl Outbounds {
         host: Option<&str>,
         touch: Touch,
         chains: Chains,
+        refuse_direct: Option<Arc<str>>,
     ) -> Resolved {
         let mut path = Hops::new();
         let mut exit_group = None;
         let mut udp = None;
-        let leaf = match self.walk_nodes(start, flow, host, touch, |node| match node {
+        let leaf = match self.walk_nodes(start, flow, host, touch, refuse_direct, |node| match node
+        {
             Node::Leaf(leaf) => Break(leaf),
             Node::Group(group) => {
                 if chains == Chains::Build {

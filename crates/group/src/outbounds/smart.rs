@@ -265,7 +265,7 @@ impl Outbounds {
         order.iter().any(|&index| {
             members.nodes().get(index).is_some_and(|node| {
                 matches!(
-                    self.walk_with(node.clone(), meta, host, Touch::No, Chains::Skip),
+                    self.walk_with(node.clone(), meta, host, Touch::No, Chains::Skip, None),
                     Resolved::Route { .. }
                 )
             })
@@ -283,6 +283,19 @@ impl Outbounds {
         touch: Touch,
     ) -> Option<(Resolved, Arc<str>)> {
         let outer = on.chain.get(on.position..).unwrap_or_default();
+        // The redial walks the candidate alone, so the all-dead guard of
+        // the smart group and every group outside it is carried in: a
+        // dead direct member is not a redial's way out.
+        let refuse_direct = outer
+            .iter()
+            .filter_map(|name| self.chain_group(name))
+            .find(|group| group.all_dead_health_gated_now())
+            .map(|group| {
+                Arc::from(format!(
+                    "every member of group {} is unavailable",
+                    group.name()
+                ))
+            });
         for index in order {
             let Some(node) = members.nodes().get(index) else {
                 continue;
@@ -293,7 +306,14 @@ impl Outbounds {
                 provider_chain: walked_providers,
                 exit_group,
                 udp,
-            } = self.walk(node.clone(), meta, host, touch)
+            } = self.walk_with(
+                node.clone(),
+                meta,
+                host,
+                touch,
+                Chains::Build,
+                refuse_direct.clone(),
+            )
             else {
                 continue;
             };
