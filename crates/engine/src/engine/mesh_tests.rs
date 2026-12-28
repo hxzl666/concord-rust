@@ -4562,7 +4562,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     let cfg_for = |hostname: &str, state_dir: &str| {
         format!(
             "port: 0\nmode: rule\n\
-             dns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 127.0.0.1:{up_port}\n  fallback:\n    - 127.0.0.1:{fb_port}\n  fallback-filter:\n    domain: [fallback.test]\n\
+             dns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 127.0.0.1:{up_port}\n  fallback:\n    - 127.0.0.1:{fb_port}\n  fallback-filter:\n    geoip: false\n    domain: [fallback.test]\n\
              mesh:\n  tailscale:\n    enable: true\n    hostname: {hostname}\n    state-dir: {state_dir}\n    ephemeral: true\n\
              rules:\n  - MATCH,DIRECT\n"
         )
@@ -4768,7 +4768,7 @@ async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_
     let dir = tempfile::tempdir().unwrap();
     let cfg_for = |hostname: &str| {
         format!(
-            "dns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 127.0.0.1:{up_port}\n  fallback:\n    - 127.0.0.1:{fb_port}\n\
+            "dns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 127.0.0.1:{up_port}\n  fallback:\n    - 127.0.0.1:{fb_port}\n  fallback-filter:\n    geoip: false\n\
              mesh:\n  tailscale:\n    enable: true\n    hostname: {hostname}\n    state-dir: ts-v52\n\
              rules:\n  - MATCH,DIRECT\n"
         )
