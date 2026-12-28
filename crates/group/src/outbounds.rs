@@ -266,12 +266,18 @@ impl Outbounds {
             outbounds: &Outbounds,
             node: &Node,
             wanted: &str,
-            seen: &mut HashSet<Arc<str>>,
+            seen: &mut HashSet<(bool, usize)>,
         ) -> bool {
             if node.name().as_ref() == wanted {
                 return true;
             }
-            if !seen.insert(node.name().clone()) {
+            // By identity, not name: two providers may carry one name, and
+            // only one of them may dial through `wanted`.
+            let identity = match node {
+                Node::Leaf(leaf) => (false, Arc::as_ptr(leaf) as usize),
+                Node::Group(group) => (true, Arc::as_ptr(group) as usize),
+            };
+            if !seen.insert(identity) {
                 return false;
             }
             match node {
@@ -367,15 +373,41 @@ impl Outbounds {
         mut visit: impl FnMut(Node) -> ControlFlow<T, Arc<Group>>,
     ) -> Result<T, Arc<str>> {
         // Cycles are refused at load, as mihomo does, so a walk visits each entry at most once.
+        // A chain through an all-dead health-checked group may dial a dead
+        // proxy, but never exit direct: that is how such a group used to
+        // leak on the host's own address. A listed built-in DIRECT and an
+        // explicit `empty-fallback` still carry it. Checked here, on the
+        // leaf the walk actually reaches, so nested picks cannot diverge.
+        let mut refuse_direct: Option<Arc<str>> = None;
+        let mut explicit_fallbacks: Vec<Arc<Leaf>> = Vec::new();
         for _ in 0..=self.table.len() {
+            if let Node::Leaf(leaf) = &node
+                && let Some(reason) = &refuse_direct
+                && node.exits_direct()
+                && !node.is_direct_like()
+                && !explicit_fallbacks
+                    .iter()
+                    .any(|fallback| Arc::ptr_eq(fallback, leaf))
+            {
+                return Err(reason.clone());
+            }
             let group = match visit(node) {
                 Break(answer) => return Ok(answer),
                 Continue(group) => group,
             };
+            if let Some(fallback) = group.explicit_empty_fallback() {
+                explicit_fallbacks.push(fallback.clone());
+            }
             node = match group.pick(flow, host, touch) {
                 Pick::Node(next) => next,
                 Pick::Rejected { reason, .. } => return Err(reason),
             };
+            if group.all_dead_health_gated() {
+                refuse_direct = Some(Arc::from(format!(
+                    "every member of group {} is unavailable",
+                    group.name()
+                )));
+            }
         }
         Err(Arc::from("proxy groups are nested too deep"))
     }

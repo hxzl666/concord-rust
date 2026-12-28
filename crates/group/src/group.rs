@@ -551,17 +551,18 @@ impl Group {
         self.pick_with_members(&members, flow, host, touch)
     }
 
-    /// Whether picking `node` would exit direct, following nested groups'
-    /// own picks. Only asked of an all-dead group, so the preview pick's
-    /// cost stays off the live path.
-    fn exits_direct(node: &Node, flow: &FlowMeta, host: Option<&str>, depth: u32) -> bool {
-        match node {
-            Node::Leaf(_) => node.exits_direct(),
-            Node::Group(group) => {
-                depth > 0
-                    && matches!(group.pick(flow, host, Touch::No), Pick::Node(next)
-                        if Self::exits_direct(&next, flow, host, depth - 1))
-            }
+    /// A health-checked group whose members are all known dead. The walk
+    /// refuses a direct exit through such a group; a dead proxy still dials.
+    pub(crate) fn all_dead_health_gated(&self) -> bool {
+        matches!(
+            self.parts.policy,
+            Policy::UrlTest { .. }
+                | Policy::Smart { .. }
+                | Policy::Fallback
+                | Policy::LoadBalance(_)
+        ) && {
+            let members = self.members();
+            members.emptiness() == Emptiness::NotEmpty && !self.any_alive(&members)
         }
     }
 
@@ -661,13 +662,7 @@ impl Group {
                 }
                 Pick::Node(first.clone())
             }
-            Policy::UrlTest { tolerance } => {
-                let picked = self.url_test_pick(members, *tolerance);
-                if !self.any_alive(members) && Self::exits_direct(&picked, flow, host, 64) {
-                    return all_dead(first.name().clone());
-                }
-                Pick::Node(picked)
-            }
+            Policy::UrlTest { tolerance } => Pick::Node(self.url_test_pick(members, *tolerance)),
             Policy::Smart { .. } => {
                 let epoch = self.health_watch.epoch();
                 let index = self
@@ -687,11 +682,7 @@ impl Group {
                 } else {
                     nodes.get(index).unwrap_or(first)
                 };
-                if !self.any_alive(members) && Self::exits_direct(picked, flow, host, 64) {
-                    all_dead(first.name().clone())
-                } else {
-                    Pick::Node(picked.clone())
-                }
+                Pick::Node(picked.clone())
             }
             Policy::Fallback => {
                 let url = &self.parts.url;
@@ -710,9 +701,6 @@ impl Group {
                 }
                 match nodes.iter().find(|node| node.live_for(url)) {
                     Some(node) => Pick::Node(node.clone()),
-                    None if Self::exits_direct(first, flow, host, 64) => {
-                        all_dead(first.name().clone())
-                    }
                     None => Pick::Node(first.clone()),
                 }
             }
@@ -720,14 +708,7 @@ impl Group {
                 let index = strategy.pick(nodes, flow, host, &self.parts.url, touch == Touch::Yes);
                 match self.live_index(members, index) {
                     Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
-                    None => {
-                        let picked = nodes.get(index).unwrap_or(first);
-                        if Self::exits_direct(picked, flow, host, 64) {
-                            all_dead(first.name().clone())
-                        } else {
-                            Pick::Node(picked.clone())
-                        }
-                    }
+                    None => Pick::Node(nodes.get(index).unwrap_or(first).clone()),
                 }
             }
             Policy::Relay => Pick::Rejected {

@@ -498,6 +498,26 @@ async fn an_all_dead_group_refuses_a_nested_plain_select_that_exits_direct() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_deeply_nested_plain_select_chain_still_refuses_a_direct_exit() {
+    let mut yaml = String::from("proxies:\n  - {name: a, type: direct}\nproxy-groups:\n");
+    yaml.push_str("  - {name: g0, type: select, proxies: [a]}\n");
+    for i in 1..70 {
+        yaml.push_str(&format!(
+            "  - {{name: g{i}, type: select, proxies: [g{}]}}\n",
+            i - 1
+        ));
+    }
+    yaml.push_str(&format!(
+        "  - {{name: outer, type: fallback, proxies: [g69], url: '{TEST_URL}'}}\n"
+    ));
+    let rig = Rig::new(&yaml);
+    rig.book.get("a").fail.store(true, Ordering::SeqCst);
+    rig.test("a").await;
+    assert_eq!(rig.leaf("outer"), "<rejected>");
+    assert_eq!(connects(&rig, "DIRECT"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn reaches_follows_a_dialer_proxy_into_a_group() {
     let rig = Rig::new(
         "proxies:\n  - {name: TAILSCALE, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: x, type: socks5, server: 127.0.0.1, port: 2, dialer-proxy: g}\n  - {name: y, type: socks5, server: 127.0.0.1, port: 3, dialer-proxy: x}\nproxy-groups:\n  - {name: g, type: select, proxies: [TAILSCALE]}\n  - {name: empty, type: fallback, include-all-proxies: true, filter: zzz, empty-fallback: x}\n",
