@@ -27,7 +27,7 @@ const NO_LIMIT: usize = 0;
 /// The global-script bytecode of `source`, compiled within `memory_limit`.
 #[allow(
     unsafe_code,
-    reason = "rquickjs 0.14 has no safe call for compiling a script to bytecode"
+    reason = "rquickjs 0.15 has no safe call for compiling a script to bytecode"
 )]
 pub(super) fn compile(source: &str, memory_limit: usize) -> Result<Vec<u8>, Thrown> {
     let text = std::ffi::CString::new(source).map_err(failed)?;
@@ -83,7 +83,7 @@ pub(super) fn compile_script(source: &str, memory_limit: usize) -> Result<Vec<u8
 /// Runs bytecode from [compile] as a global script of `ctx`.
 #[allow(
     unsafe_code,
-    reason = "rquickjs 0.14 has no safe call for running script bytecode"
+    reason = "rquickjs 0.15 has no safe call for running script bytecode"
 )]
 pub(super) fn run(ctx: &Ctx<'_>, bytes: &[u8]) -> Result<(), Thrown> {
     let raw = ctx.as_raw().as_ptr();
@@ -112,7 +112,7 @@ pub(super) fn run(ctx: &Ctx<'_>, bytes: &[u8]) -> Result<(), Thrown> {
 /// The bytes of a `Uint8Array`, none for a detached one.
 #[allow(
     unsafe_code,
-    reason = "rquickjs 0.14 has no safe call for copying a typed array out"
+    reason = "rquickjs 0.15 has no safe call for copying a typed array out"
 )]
 pub(super) fn copy_bytes(array: &TypedArray<'_, u8>) -> Vec<u8> {
     // SAFETY: no JavaScript runs while the slice lives, which is only until it is copied.
@@ -124,7 +124,7 @@ pub(super) fn copy_bytes(array: &TypedArray<'_, u8>) -> Vec<u8> {
 /// unchecked, which those of a lone surrogate are not.
 #[allow(
     unsafe_code,
-    reason = "rquickjs 0.14 lends a string's bytes only as unchecked `str`"
+    reason = "rquickjs 0.15 lends a string's bytes only as unchecked `str`"
 )]
 pub(super) fn string_bytes<'a>(text: &'a CString<'_>) -> &'a [u8] {
     // SAFETY: `text` owns `len` initialised bytes at `as_ptr`, unchanged until its drop frees

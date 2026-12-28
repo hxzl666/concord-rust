@@ -60,6 +60,11 @@ fn group_zero_interval_preserves_decimal_and_scalar_distinctions() {
             (interval, zero),
             "{value}"
         );
+        assert_eq!(
+            def.interval_written_zero,
+            zero && !value.is_null(),
+            "{value}"
+        );
     }
 }
 

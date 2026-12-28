@@ -225,7 +225,8 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         url: url.and_then(TestUrl::new),
         interval: f.u32("interval").map_err(decode)?,
         interval_is_zero: interval_is_zero(map),
-        interval_written_zero: interval_value(map).is_some() && interval_is_zero(map),
+        interval_written_zero: interval_value(map).is_some_and(|value| !value.is_null())
+            && interval_is_zero(map),
         timeout: f.u32("timeout").map_err(decode)?,
         max_failed_times: f.u32("max-failed-times").map_err(decode)?,
         empty_fallback: f.string("empty-fallback").map_err(decode)?,
