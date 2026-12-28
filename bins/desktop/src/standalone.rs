@@ -268,9 +268,9 @@ impl Hangup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::{Action, EnvDefaults, parse_cli};
+    use crate::cli::{Action, CliResult, EnvDefaults, parse_cli};
 
-    fn parse_args(args: &[&str]) -> Result<Action, String> {
+    fn parse_args(args: &[&str]) -> CliResult<Action> {
         let env = EnvDefaults {
             user_home: Some(PathBuf::from("/tmp")),
             ..Default::default()

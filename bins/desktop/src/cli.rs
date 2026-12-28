@@ -178,22 +178,68 @@ pub fn version_line(env: &EnvDefaults) -> String {
     format!("Mihomo Meta {ver} {os} {arch} (concord v{pkg})")
 }
 
-pub fn decode_base64_config(raw: &str) -> Result<Vec<u8>, String> {
+/// A command-line error, shown to the person who typed the flags.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CliError(String);
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        CliError(message)
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(message: &str) -> Self {
+        CliError(message.to_owned())
+    }
+}
+
+impl std::ops::Deref for CliError {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for CliError {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for CliError {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+pub type CliResult<T> = Result<T, CliError>;
+
+pub fn decode_base64_config(raw: &str) -> CliResult<Vec<u8>> {
     let cleaned: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     if cleaned.is_empty() {
-        return Err("the profile is empty".to_owned());
+        return Err("the profile is empty".into());
     }
     let bytes = BASE64_INDIFFERENT
         .decode(cleaned.as_bytes())
-        .map_err(|err| format!("invalid base64 config: {err}"))?;
+        .map_err(|err| CliError::from(format!("invalid base64 config: {err}")))?;
     if bytes.is_empty() {
-        return Err("the profile is empty".to_owned());
+        return Err("the profile is empty".into());
     }
     Ok(bytes)
 }
 
 /// Decides between no-args error, embedded host IPC mode, and unified CLI mode.
-pub fn dispatch(argv: Vec<String>, env: &EnvDefaults) -> Result<Dispatch, String> {
+pub fn dispatch(argv: Vec<String>, env: &EnvDefaults) -> CliResult<Dispatch> {
     let Some(first) = argv.first() else {
         if env.has_clash_profile_env() {
             return parse_cli(std::iter::empty(), env).map(Dispatch::Cli);
@@ -211,292 +257,309 @@ pub fn dispatch(argv: Vec<String>, env: &EnvDefaults) -> Result<Dispatch, String
     })
 }
 
-/// Parses unified Mihomo + legacy Concord flags (after any leading `run` has been stripped).
-pub fn parse_cli(
-    args: impl IntoIterator<Item = String>,
-    env: &EnvDefaults,
-) -> Result<Action, String> {
-    let mut home_cli: Option<String> = None;
-    let mut file_cli: Option<String> = None;
-    let mut inline_cli: Option<String> = None;
-    let mut age_secret_key: Option<String> = None;
-    let mut ext_ui_cli: Option<String> = None;
-    let mut ext_ctl_cli: Option<String> = None;
-    let mut secret_cli: Option<String> = None;
-    let mut ext_ctl_unix_cli: Option<String> = None;
-    let mut ext_ctl_tls_cli: Option<String> = None;
-    let mut ext_ctl_pipe_cli: Option<String> = None;
+#[derive(Default)]
+struct RawFlags {
+    home: Option<String>,
+    file: Option<String>,
+    inline: Option<String>,
+    age_secret_key: Option<String>,
+    ext_ui: Option<String>,
+    ext_ctl: Option<String>,
+    secret: Option<String>,
+    ext_ctl_unix: Option<String>,
+    ext_ctl_tls: Option<String>,
+    ext_ctl_pipe: Option<String>,
+    test: bool,
+    version: bool,
+    help: bool,
+    geodata_mode: bool,
+    android: bool,
+    json: bool,
+    memory_watchdog: Option<bool>,
+    memory_report_only: Option<bool>,
+    memory_limit: Option<u64>,
+    memory_safety_margin: Option<u64>,
+}
 
-    let mut test = false;
-    let mut version = false;
-    let mut help = false;
-    let mut geodata_mode = false;
-    let mut android = false;
-    let mut json = false;
-    let mut memory_watchdog: Option<bool> = None;
-    let mut memory_report_only: Option<bool> = None;
-    let mut memory_limit: Option<u64> = None;
-    let mut memory_safety_margin: Option<u64> = None;
+impl RawFlags {
+    fn set_value(&mut self, flag: &str, value: String) -> bool {
+        let slot = match flag {
+            "-d" | "--d" | "-directory" | "--directory" => &mut self.home,
+            "-f" | "--f" | "-c" | "--c" | "--config" => &mut self.file,
+            "-config" => &mut self.inline,
+            "-age-secret-key" | "--age-secret-key" => &mut self.age_secret_key,
+            "-ext-ui" | "--ext-ui" => &mut self.ext_ui,
+            "-ext-ctl" | "--ext-ctl" => &mut self.ext_ctl,
+            "-secret" | "--secret" => &mut self.secret,
+            "-ext-ctl-unix" | "--ext-ctl-unix" => &mut self.ext_ctl_unix,
+            "-ext-ctl-tls" | "--ext-ctl-tls" => &mut self.ext_ctl_tls,
+            "-ext-ctl-pipe" | "--ext-ctl-pipe" => &mut self.ext_ctl_pipe,
+            _ => return false,
+        };
+        *slot = Some(value);
+        true
+    }
 
+    fn set_bool(&mut self, flag: &str, value: bool) -> bool {
+        match flag {
+            "-t" | "--t" => self.test = value,
+            "-v" | "--v" | "-version" | "--version" => self.version = value,
+            "-h" | "--h" | "-help" | "--help" => self.help = value,
+            "-m" | "--m" => self.geodata_mode = value,
+            "-android" | "--android" => self.android = value,
+            "-json" | "--json" => self.json = value,
+            "-memory-watchdog" | "--memory-watchdog" => self.memory_watchdog = Some(value),
+            "-memory-report-only" | "--memory-report-only" => self.memory_report_only = Some(value),
+            _ => return false,
+        }
+        true
+    }
+
+    fn set_bytes(&mut self, flag: &str, raw: String) -> Option<CliResult<()>> {
+        let slot = match flag {
+            "-memory-limit" | "--memory-limit" => &mut self.memory_limit,
+            "-memory-safety-margin" | "--memory-safety-margin" => &mut self.memory_safety_margin,
+            _ => return None,
+        };
+        Some(
+            raw.parse::<u64>()
+                .map(|bytes| *slot = Some(bytes))
+                .map_err(|_| {
+                    CliError::from(format!(
+                        "invalid value \"{raw}\" for flag {flag}: invalid byte count"
+                    ))
+                }),
+        )
+    }
+}
+
+fn scan_flags(args: impl IntoIterator<Item = String>) -> CliResult<RawFlags> {
+    let mut raw = RawFlags::default();
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         if arg == "--" {
             if let Some(pos) = iter.next() {
-                return Err(format!("unexpected argument: {pos}"));
+                return Err(format!("unexpected argument: {pos}").into());
             }
             break;
         }
         if !arg.starts_with('-') {
-            return Err(format!("unexpected argument: {arg}"));
+            return Err(format!("unexpected argument: {arg}").into());
         }
         if arg == "-" {
-            return Err("flag provided but not defined: -".to_owned());
+            return Err("flag provided but not defined: -".into());
         }
-
-        let (flag_token, eq_val) = match arg.split_once('=') {
+        let (flag, eq_val) = match arg.split_once('=') {
             Some((flag, val)) => (flag, Some(val)),
             None => (arg.as_str(), None),
         };
-
-        match flag_token {
-            "-d" | "--d" | "-directory" | "--directory" => {
-                home_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
+        if is_value_flag(flag) {
+            let value = take_value(flag, eq_val, &mut iter)?;
+            if let Some(result) = raw.set_bytes(flag, value.clone()) {
+                result?;
+            } else {
+                raw.set_value(flag, value);
             }
-            "-f" | "--f" | "-c" | "--c" | "--config" => {
-                file_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-config" => {
-                inline_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-age-secret-key" | "--age-secret-key" => {
-                age_secret_key = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-ext-ui" | "--ext-ui" => {
-                ext_ui_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-ext-ctl" | "--ext-ctl" => {
-                ext_ctl_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-secret" | "--secret" => {
-                secret_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-ext-ctl-unix" | "--ext-ctl-unix" => {
-                ext_ctl_unix_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-ext-ctl-tls" | "--ext-ctl-tls" => {
-                ext_ctl_tls_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-ext-ctl-pipe" | "--ext-ctl-pipe" => {
-                ext_ctl_pipe_cli = Some(take_value(flag_token, eq_val, &mut iter)?);
-            }
-            "-t" | "--t" => {
-                test = parse_go_bool(flag_token, eq_val)?;
-            }
-            "-v" | "--v" | "-version" | "--version" => {
-                version = parse_go_bool(flag_token, eq_val)?;
-            }
-            "-h" | "--h" | "-help" | "--help" => {
-                help = parse_go_bool(flag_token, eq_val)?;
-            }
-            "-m" | "--m" => {
-                geodata_mode = parse_go_bool(flag_token, eq_val)?;
-            }
-            "-android" | "--android" => {
-                android = parse_go_bool(flag_token, eq_val)?;
-            }
-            "-json" | "--json" => {
-                json = parse_go_bool(flag_token, eq_val)?;
-            }
-            "-memory-watchdog" | "--memory-watchdog" => {
-                memory_watchdog = Some(parse_go_bool(flag_token, eq_val)?);
-            }
-            "-memory-report-only" | "--memory-report-only" => {
-                memory_report_only = Some(parse_go_bool(flag_token, eq_val)?);
-            }
-            "-memory-limit" | "--memory-limit" => {
-                let raw = take_value(flag_token, eq_val, &mut iter)?;
-                let bytes = raw.parse::<u64>().map_err(|_| {
-                    format!("invalid value \"{raw}\" for flag {flag_token}: invalid byte count")
-                })?;
-                memory_limit = Some(bytes);
-            }
-            "-memory-safety-margin" | "--memory-safety-margin" => {
-                let raw = take_value(flag_token, eq_val, &mut iter)?;
-                let bytes = raw.parse::<u64>().map_err(|_| {
-                    format!("invalid value \"{raw}\" for flag {flag_token}: invalid byte count")
-                })?;
-                memory_safety_margin = Some(bytes);
-            }
-            _ => return Err(format!("flag provided but not defined: {flag_token}")),
+        } else if is_bool_flag(flag) {
+            raw.set_bool(flag, parse_go_bool(flag, eq_val)?);
+        } else {
+            return Err(format!("flag provided but not defined: {flag}").into());
         }
     }
+    Ok(raw)
+}
 
+fn is_value_flag(flag: &str) -> bool {
+    RawFlags::default().set_value(flag, String::new())
+        || RawFlags::default().set_bytes(flag, String::new()).is_some()
+}
+
+fn is_bool_flag(flag: &str) -> bool {
+    RawFlags::default().set_bool(flag, false)
+}
+
+/// Parses unified Mihomo + legacy Concord flags (after any leading `run` has been stripped).
+pub fn parse_cli(args: impl IntoIterator<Item = String>, env: &EnvDefaults) -> CliResult<Action> {
+    let raw = scan_flags(args)?;
     // Strict mode precedence: Help > Check > Version > Run.
-    if help {
+    if raw.help {
         return Ok(Action::Help);
     }
+    let resolved = Resolved::of(raw, env);
+    if resolved.raw.test {
+        return resolved.check_action(env);
+    }
+    if resolved.raw.version {
+        return Ok(Action::Version(version_line(env)));
+    }
+    resolved.run_action(env)
+}
 
-    let resolved_home = home_cli
-        .or_else(|| env.home_dir.clone())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let ext_ui = ext_ui_cli
-        .or_else(|| env.override_ext_ui.clone())
-        .filter(|s| !s.is_empty());
-    let ext_ctl = ext_ctl_cli
-        .or_else(|| env.override_ext_ctl.clone())
-        .filter(|s| !s.is_empty());
-    let secret = secret_cli
-        .or_else(|| env.override_secret.clone())
-        .filter(|s| !s.is_empty());
-    let ext_ctl_unix = ext_ctl_unix_cli
-        .or_else(|| env.override_ext_ctl_unix.clone())
-        .filter(|s| !s.is_empty());
-    let ext_ctl_tls = ext_ctl_tls_cli
-        .or_else(|| env.override_ext_ctl_tls.clone())
-        .filter(|s| !s.is_empty());
-    let ext_ctl_pipe = ext_ctl_pipe_cli
-        .or_else(|| env.override_ext_ctl_pipe.clone())
-        .filter(|s| !s.is_empty());
-    let age_secret_key = age_secret_key.filter(|s| !s.is_empty());
+struct Resolved {
+    raw: RawFlags,
+    home: Option<PathBuf>,
+    ext_ui: Option<String>,
+    ext_ctl: Option<String>,
+    secret: Option<String>,
+    ext_ctl_unix: Option<String>,
+    ext_ctl_tls: Option<String>,
+    ext_ctl_pipe: Option<String>,
+    age_secret_key: Option<String>,
+}
 
-    if test {
+fn pick(cli: Option<String>, env: Option<String>) -> Option<String> {
+    cli.or(env).filter(|s| !s.is_empty())
+}
+
+impl Resolved {
+    fn of(mut raw: RawFlags, env: &EnvDefaults) -> Self {
+        Resolved {
+            home: pick(raw.home.take(), env.home_dir.clone()).map(PathBuf::from),
+            ext_ui: pick(raw.ext_ui.take(), env.override_ext_ui.clone()),
+            ext_ctl: pick(raw.ext_ctl.take(), env.override_ext_ctl.clone()),
+            secret: pick(raw.secret.take(), env.override_secret.clone()),
+            ext_ctl_unix: pick(raw.ext_ctl_unix.take(), env.override_ext_ctl_unix.clone()),
+            ext_ctl_tls: pick(raw.ext_ctl_tls.take(), env.override_ext_ctl_tls.clone()),
+            ext_ctl_pipe: pick(raw.ext_ctl_pipe.take(), env.override_ext_ctl_pipe.clone()),
+            age_secret_key: raw.age_secret_key.take().filter(|s| !s.is_empty()),
+            raw,
+        }
+    }
+
+    fn check_action(mut self, env: &EnvDefaults) -> CliResult<Action> {
         let mut cli_warnings = Vec::new();
-        if geodata_mode {
+        if self.raw.geodata_mode {
             cli_warnings.push(WARN_GEODATA_MODE);
         }
-        if ext_ctl_unix.is_some() {
-            cli_warnings.push(CliWarning {
-                flag: "-ext-ctl-unix",
-                message: UNSUPPORTED_EXT_CTL_UNIX_MSG,
-            });
+        for (present, flag, message) in [
+            (
+                self.ext_ctl_unix.is_some(),
+                "-ext-ctl-unix",
+                UNSUPPORTED_EXT_CTL_UNIX_MSG,
+            ),
+            (
+                self.ext_ctl_tls.is_some(),
+                "-ext-ctl-tls",
+                UNSUPPORTED_EXT_CTL_TLS_MSG,
+            ),
+            (
+                self.ext_ctl_pipe.is_some(),
+                "-ext-ctl-pipe",
+                UNSUPPORTED_EXT_CTL_PIPE_MSG,
+            ),
+        ] {
+            if present {
+                cli_warnings.push(CliWarning { flag, message });
+            }
         }
-        if ext_ctl_tls.is_some() {
-            cli_warnings.push(CliWarning {
-                flag: "-ext-ctl-tls",
-                message: UNSUPPORTED_EXT_CTL_TLS_MSG,
-            });
-        }
-        if ext_ctl_pipe.is_some() {
-            cli_warnings.push(CliWarning {
-                flag: "-ext-ctl-pipe",
-                message: UNSUPPORTED_EXT_CTL_PIPE_MSG,
-            });
-        }
-
-        let source = if let Some(b64) = inline_cli {
+        let source = if let Some(b64) = self.raw.inline.take() {
             check::CheckSource::InlineBase64(b64)
-        } else if let Some(path) = file_cli.filter(|s| !s.is_empty()) {
+        } else if let Some(path) = self.raw.file.take().filter(|s| !s.is_empty()) {
             check::CheckSource::File(path)
         } else if let Some(b64) = env.config_string.clone() {
             check::CheckSource::InlineBase64(b64)
         } else if let Some(path) = env.config_file.clone() {
             check::CheckSource::File(path)
-        } else if let Some(ref home) = resolved_home {
+        } else if let Some(ref home) = self.home {
             check::CheckSource::File(home.join("config.yaml").to_string_lossy().into_owned())
         } else {
-            return Err(
-                "-t requires a config file (-f/-c/-config) or home directory (-d)".to_owned(),
-            );
+            return Err("-t requires a config file (-f/-c/-config) or home directory (-d)".into());
         };
-
-        return Ok(Action::Check(check::Options {
+        Ok(Action::Check(check::Options {
             source,
-            home: resolved_home,
-            android,
-            json,
-            age_secret_key,
-            ext_ui,
+            home: self.home,
+            android: self.raw.android,
+            json: self.raw.json,
+            age_secret_key: self.age_secret_key,
+            ext_ui: self.ext_ui,
             cli_warnings,
-        }));
+        }))
     }
 
-    if version {
-        return Ok(Action::Version(version_line(env)));
+    fn run_action(mut self, env: &EnvDefaults) -> CliResult<Action> {
+        if self.raw.android {
+            return Err("--android requires -t".into());
+        }
+        if self.raw.json {
+            return Err("--json requires -t".into());
+        }
+        for (present, flag, message) in [
+            (
+                self.ext_ctl_unix.is_some(),
+                "-ext-ctl-unix",
+                UNSUPPORTED_EXT_CTL_UNIX_MSG,
+            ),
+            (
+                self.ext_ctl_tls.is_some(),
+                "-ext-ctl-tls",
+                UNSUPPORTED_EXT_CTL_TLS_MSG,
+            ),
+            (
+                self.ext_ctl_pipe.is_some(),
+                "-ext-ctl-pipe",
+                UNSUPPORTED_EXT_CTL_PIPE_MSG,
+            ),
+        ] {
+            if present {
+                return Ok(Action::Unsupported(format!("{flag} is {message}")));
+            }
+        }
+        let home = match self.home {
+            Some(home) => home,
+            None => env
+                .default_home()
+                .ok_or_else(|| CliError::from("no home directory is known; pass -d"))?,
+        };
+        let profile = if let Some(b64) = self.raw.inline.take() {
+            ProfileInput::InlineBase64(b64)
+        } else if let Some(path) = self.raw.file.take().filter(|s| !s.is_empty()) {
+            ProfileInput::File(PathBuf::from(path))
+        } else if let Some(b64) = env.config_string.clone() {
+            ProfileInput::InlineBase64(b64)
+        } else if let Some(path) = env.config_file.clone() {
+            ProfileInput::File(PathBuf::from(path))
+        } else {
+            ProfileInput::DefaultHomeConfig
+        };
+        Ok(Action::Run(standalone::Options {
+            profile,
+            home,
+            age_secret_key: self.age_secret_key,
+            controller_overrides: ControllerOverrides {
+                address: self.ext_ctl,
+                secret: self.secret,
+                external_ui: self.ext_ui,
+            },
+            geodata_mode: self.raw.geodata_mode,
+            memory_watchdog: self.raw.memory_watchdog,
+            memory_limit: self.raw.memory_limit,
+            memory_safety_margin: self.raw.memory_safety_margin,
+            memory_report_only: self.raw.memory_report_only,
+        }))
     }
-
-    if android {
-        return Err("--android requires -t".to_owned());
-    }
-    if json {
-        return Err("--json requires -t".to_owned());
-    }
-
-    if ext_ctl_unix.is_some() {
-        return Ok(Action::Unsupported(format!(
-            "-ext-ctl-unix is {UNSUPPORTED_EXT_CTL_UNIX_MSG}"
-        )));
-    }
-    if ext_ctl_tls.is_some() {
-        return Ok(Action::Unsupported(format!(
-            "-ext-ctl-tls is {UNSUPPORTED_EXT_CTL_TLS_MSG}"
-        )));
-    }
-    if ext_ctl_pipe.is_some() {
-        return Ok(Action::Unsupported(format!(
-            "-ext-ctl-pipe is {UNSUPPORTED_EXT_CTL_PIPE_MSG}"
-        )));
-    }
-
-    let home = match resolved_home {
-        Some(home) => home,
-        None => env
-            .default_home()
-            .ok_or_else(|| "no home directory is known; pass -d".to_owned())?,
-    };
-
-    let profile = if let Some(b64) = inline_cli {
-        ProfileInput::InlineBase64(b64)
-    } else if let Some(path) = file_cli.filter(|s| !s.is_empty()) {
-        ProfileInput::File(PathBuf::from(path))
-    } else if let Some(b64) = env.config_string.clone() {
-        ProfileInput::InlineBase64(b64)
-    } else if let Some(path) = env.config_file.clone() {
-        ProfileInput::File(PathBuf::from(path))
-    } else {
-        ProfileInput::DefaultHomeConfig
-    };
-
-    Ok(Action::Run(standalone::Options {
-        profile,
-        home,
-        age_secret_key,
-        controller_overrides: ControllerOverrides {
-            address: ext_ctl,
-            secret,
-            external_ui: ext_ui,
-        },
-        geodata_mode,
-        memory_watchdog,
-        memory_limit,
-        memory_safety_margin,
-        memory_report_only,
-    }))
 }
 
 fn take_value(
     flag_token: &str,
     eq_val: Option<&str>,
     iter: &mut impl Iterator<Item = String>,
-) -> Result<String, String> {
+) -> CliResult<String> {
     match eq_val {
         Some(v) => Ok(v.to_owned()),
         None => iter
             .next()
-            .ok_or_else(|| format!("flag needs an argument: {flag_token}")),
+            .ok_or_else(|| CliError::from(format!("flag needs an argument: {flag_token}"))),
     }
 }
 
-fn parse_go_bool(flag_token: &str, eq_val: Option<&str>) -> Result<bool, String> {
+fn parse_go_bool(flag_token: &str, eq_val: Option<&str>) -> CliResult<bool> {
     let Some(raw) = eq_val else {
         return Ok(true);
     };
     match raw {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
         "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
-        _ => Err(format!(
-            "invalid boolean value \"{raw}\" for {flag_token}: parse error"
-        )),
+        _ => Err(format!("invalid boolean value \"{raw}\" for {flag_token}: parse error").into()),
     }
 }
 
@@ -510,7 +573,7 @@ mod tests {
 
     fn base_env() -> EnvDefaults {
         EnvDefaults {
-            user_home: Some(PathBuf::from("/home/tester")),
+            user_home: Some(PathBuf::from("/users/tester")),
             ..Default::default()
         }
     }
@@ -677,7 +740,7 @@ mod tests {
     #[test]
     fn env_defaults_and_cli_precedence() {
         let env = EnvDefaults::from_lookup(|k| match k {
-            "HOME" => Some("/home/u".into()),
+            "HOME" => Some("/users/u".into()),
             "CLASH_HOME_DIR" => Some("/env/home".into()),
             "CLASH_CONFIG_FILE" => Some("/env/cfg.yaml".into()),
             "CLASH_OVERRIDE_EXTERNAL_CONTROLLER" => Some("127.0.0.1:9091".into()),

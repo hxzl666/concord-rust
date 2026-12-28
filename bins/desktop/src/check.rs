@@ -91,7 +91,7 @@ pub async fn run(options: Options) -> ExitCode {
         }
         CheckSource::InlineBase64(raw) => match cli::decode_base64_config(&raw) {
             Ok(bytes) => concord_engine::ops::check_config_bytes(bytes, context).await,
-            Err(reason) => return fail(&label, options.json, &reason),
+            Err(reason) => return fail(&label, options.json, &reason.to_string()),
         },
     };
 
@@ -119,14 +119,14 @@ pub async fn run(options: Options) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::{Action, EnvDefaults, parse_cli};
+    use crate::cli::{Action, CliError, CliResult, EnvDefaults, parse_cli};
 
-    fn parse(list: &[&str]) -> Result<Options, String> {
+    fn parse(list: &[&str]) -> CliResult<Options> {
         let mut argv = vec!["-t".to_owned()];
         argv.extend(list.iter().map(|s| (*s).to_owned()));
         match parse_cli(argv, &EnvDefaults::default())? {
             Action::Check(opts) => Ok(opts),
-            other => Err(format!("expected Check, got {other:?}")),
+            other => Err(CliError::from(format!("expected Check, got {other:?}"))),
         }
     }
 
