@@ -29,7 +29,7 @@ pub enum ProfileSource {
     Text(Vec<u8>),
     /// As `Text`, but held by the host: never written to the working profile.
     Inline(Vec<u8>),
-    /// As `Text`, from [`Engine::read_profile_file`] or [`Engine::read_started_file`].
+    /// As `Text`, from [`super::Engine::read_profile_file`] or [`super::Engine::read_started_file`].
     File(ProfileFile),
     /// A profile file read in place without overwriting `<home>/config.yaml`.
     InPlaceFile(ProfileFile),
