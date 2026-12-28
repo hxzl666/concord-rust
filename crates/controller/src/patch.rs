@@ -244,7 +244,7 @@ fn read_geox_url<'de, M: MapAccess<'de>>(
                     "geoip" | "geo-ip" => {
                         if value.as_deref().is_some_and(|link| !link.is_empty()) {
                             tracing::warn!(
-                                "PATCH /configs: ignoring geox-url.geo-ip; GeoIP.dat is not read, use geox-url.mmdb"
+                                "PATCH /configs: ignoring geox-url.{key}; GeoIP.dat is not read, use geox-url.mmdb"
                             );
                         }
                         None

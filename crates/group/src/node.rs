@@ -117,24 +117,6 @@ impl Node {
     /// carries a group even when a health probe through it failed, since
     /// the profile asked for direct explicitly. A named `type: direct`
     /// proxy is health-gated like any other member.
-    /// The leaf a probe of this node reaches through nested selects, so
-    /// the result lands where `live_for` reads it.
-    pub fn probe_leaf(&self) -> Option<Node> {
-        let mut node = self.clone();
-        let mut seen = HashSet::new();
-        loop {
-            match node {
-                Node::Leaf(_) => return Some(node),
-                Node::Group(group) => {
-                    if !seen.insert(Arc::as_ptr(&group) as usize) {
-                        return None;
-                    }
-                    node = group.selected_member(&group.members())?;
-                }
-            }
-        }
-    }
-
     pub fn is_direct_like(&self) -> bool {
         matches!(
             self,

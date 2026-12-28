@@ -286,3 +286,71 @@ async fn a_reload_refuses_a_pipe_and_takes_a_file_of_any_size() {
     timeout(PATIENCE, started).await.unwrap().unwrap();
     control.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_queued_across_a_restart_is_refused_before_it_reads() {
+    let (a, b, outside) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (control, _engine) = standalone();
+    init(&control, a.path()).await;
+    let fifo = outside.path().join("profile.yaml");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let first = tokio::spawn({
+        let control = control.clone();
+        let fifo = fifo.clone();
+        async move {
+            control
+                .load_started_profile(Origin::Controller, StartedProfile::File(fifo))
+                .await
+        }
+    });
+    let mut writer = tokio::task::spawn_blocking({
+        let fifo = fifo.clone();
+        move || std::fs::OpenOptions::new().write(true).open(fifo).unwrap()
+    })
+    .await
+    .unwrap();
+    // Queued behind the first reload, which holds the reload lock in its read.
+    let queued = tokio::spawn({
+        let control = control.clone();
+        async move {
+            control
+                .reload_profile_as(
+                    Origin::Controller,
+                    Reload::Text("rules:\n  - MATCH,DIRECT\n".to_string()),
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    control.shutdown().await;
+    init(&control, b.path()).await;
+    writer.write_all(b"rules:\n  - MATCH,DIRECT\n").unwrap();
+    drop(writer);
+
+    let _ = timeout(PATIENCE, first).await.unwrap().unwrap();
+    let error = timeout(PATIENCE, queued)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&error.data, ErrorData::Conflict { state: Some(state) } if state == "shutting_down"),
+        "{error:?}"
+    );
+    assert!(
+        !b.path().join("config.yaml").exists(),
+        "the queued reload wrote into the next home"
+    );
+    control.shutdown().await;
+}

@@ -4,7 +4,7 @@ use std::time::Duration;
 use concord_common::{Address, Network};
 
 use super::{Found, Outbounds, dummy_flow};
-use crate::group::{Group, Policy};
+use crate::group::{Group, Pick, Policy, Touch};
 use crate::health::History;
 use crate::node::Node;
 use crate::selection::Probing;
@@ -115,6 +115,24 @@ impl Outbounds {
         })
     }
 
+    /// The leaf a probe of `node` reaches, following each group's pick, so
+    /// the result lands where `live_for` reads it. A rejected pick probes
+    /// the group itself.
+    fn probe_leaf(&self, node: &Node) -> Node {
+        let flow = dummy_flow(Address::new("", 0), Network::Tcp);
+        let mut node = node.clone();
+        for _ in 0..=self.table.len() {
+            match node {
+                Node::Leaf(_) => return node,
+                Node::Group(group) => match group.pick(&flow, None, Touch::No) {
+                    Pick::Node(next, _) => node = next,
+                    Pick::Rejected { .. } => return Node::Group(group),
+                },
+            }
+        }
+        node
+    }
+
     /// A fallback member believed dead is tested before traffic is routed to
     /// it. Holds no lock, so a slow probe never delays another change.
     pub async fn probe_selection(&self, staged: &Staged) {
@@ -123,7 +141,7 @@ impl Outbounds {
             && let Some(node) = target.members().find(&staged.proxy)
         {
             let (url, expected) = (target.url(), target.expected());
-            let node = node.probe_leaf().unwrap_or_else(|| node.clone());
+            let node = self.probe_leaf(node);
             self.url_test_node(&node, url, expected, PROBE_TIMEOUT, History::Configured)
                 .await;
         }
