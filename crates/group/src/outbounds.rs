@@ -271,18 +271,17 @@ impl Outbounds {
             if node.name().as_ref() == wanted {
                 return true;
             }
+            if !seen.insert(node.name().clone()) {
+                return false;
+            }
             match node {
                 Node::Leaf(leaf) => leaf.dialer().is_some_and(|dialer| {
                     dialer.as_ref() == wanted
-                        || (seen.insert(dialer.clone())
-                            && outbounds
-                                .node(dialer)
-                                .is_some_and(|next| within(outbounds, &next, wanted, seen)))
+                        || outbounds
+                            .node(dialer)
+                            .is_some_and(|next| within(outbounds, &next, wanted, seen))
                 }),
                 Node::Group(group) => {
-                    if !seen.insert(group.name().clone()) {
-                        return false;
-                    }
                     let members = group.members();
                     members
                         .nodes()

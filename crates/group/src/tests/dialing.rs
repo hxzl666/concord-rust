@@ -483,6 +483,32 @@ async fn an_all_dead_proxy_group_dials_a_dead_proxy_not_direct() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_all_dead_group_refuses_a_nested_plain_select_that_exits_direct() {
+    // The inner select has no `url:`, so it is not health-gated and would
+    // pick its dead named direct member; the all-dead outer group refuses.
+    for kind in ["fallback", "url-test", "load-balance", "smart"] {
+        let rig = Rig::new(&format!(
+            "proxies:\n  - {{name: a, type: direct}}\nproxy-groups:\n  - {{name: inner, type: select, proxies: [a]}}\n  - {{name: outer, type: {kind}, proxies: [inner], url: '{TEST_URL}'}}\n"
+        ));
+        rig.book.get("a").fail.store(true, Ordering::SeqCst);
+        rig.test("a").await;
+        assert_eq!(rig.leaf("outer"), "<rejected>", "{kind}");
+        assert_eq!(connects(&rig, "DIRECT"), 0, "{kind} direct hits");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reaches_follows_a_dialer_proxy_into_a_group() {
+    let rig = Rig::new(
+        "proxies:\n  - {name: TAILSCALE, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: x, type: socks5, server: 127.0.0.1, port: 2, dialer-proxy: g}\n  - {name: y, type: socks5, server: 127.0.0.1, port: 3, dialer-proxy: x}\nproxy-groups:\n  - {name: g, type: select, proxies: [TAILSCALE]}\n  - {name: empty, type: fallback, include-all-proxies: true, filter: zzz, empty-fallback: x}\n",
+    );
+    assert!(rig.out.reaches("x", "TAILSCALE"));
+    assert!(rig.out.reaches("y", "TAILSCALE"));
+    assert!(rig.out.reaches("empty", "TAILSCALE"));
+    assert!(!rig.out.reaches("g", "x"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_explicit_direct_member_still_carries_an_otherwise_dead_group() {
     for kind in ["fallback", "url-test"] {
         let rig = Rig::new(&format!(

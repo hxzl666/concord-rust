@@ -616,6 +616,39 @@ proxy-groups:
 }
 
 #[tokio::test(start_paused = true)]
+async fn mid_scan_all_members_dying_refuses_a_direct_exit() {
+    let rig = Rig::new(&format!(
+        "proxies:\n  - {{name: ua, type: direct}}\n  - {{name: ub, type: direct}}\n  - {{name: sa, type: direct}}\n  - {{name: sb, type: direct}}\nproxy-groups:\n  - {{name: u, type: url-test, proxies: [ua, ub], url: '{TEST_URL}', tolerance: 0}}\n  - {{name: s, type: smart, proxies: [sa, sb], url: '{TEST_URL}', tolerance: 0}}\n"
+    ));
+    for name in ["ua", "ub", "sa", "sb"] {
+        rig.out.node(name).unwrap().health().record(
+            History::Configured,
+            &key(TEST_URL),
+            completed(50),
+        );
+    }
+    let (ua, ub) = (rig.out.node("ua").unwrap(), rig.out.node("ub").unwrap());
+    set_fastest_mid_scan(move || {
+        for node in [&ua, &ub] {
+            node.health()
+                .record(History::Configured, &key(TEST_URL), ProbeResult::Failed);
+        }
+    });
+    assert_eq!(rig.leaf("u"), "<rejected>");
+
+    let (sa, sb) = (rig.out.node("sa").unwrap(), rig.out.node("sb").unwrap());
+    set_candidates_mid_scan(move || {
+        for node in [&sa, &sb] {
+            for _ in 0..10 {
+                node.health()
+                    .record(History::Configured, &key(TEST_URL), ProbeResult::Failed);
+            }
+        }
+    });
+    assert_eq!(rig.leaf_at("s", "mid-all-dead.org"), "<rejected>");
+}
+
+#[tokio::test(start_paused = true)]
 async fn record_between_no_and_yes_resolve_is_visible_on_yes() {
     let rig = Rig::new(&format!(
         "proxies:

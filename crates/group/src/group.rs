@@ -551,6 +551,20 @@ impl Group {
         self.pick_with_members(&members, flow, host, touch)
     }
 
+    /// Whether picking `node` would exit direct, following nested groups'
+    /// own picks. Only asked of an all-dead group, so the preview pick's
+    /// cost stays off the live path.
+    fn exits_direct(node: &Node, flow: &FlowMeta, host: Option<&str>, depth: u32) -> bool {
+        match node {
+            Node::Leaf(_) => node.exits_direct(),
+            Node::Group(group) => {
+                depth > 0
+                    && matches!(group.pick(flow, host, Touch::No), Pick::Node(next)
+                        if Self::exits_direct(&next, flow, host, depth - 1))
+            }
+        }
+    }
+
     fn pick_with_members(
         self: &Arc<Self>,
         members: &Arc<Members>,
@@ -610,7 +624,6 @@ impl Group {
         // not a leak. A built-in DIRECT or COMPATIBLE member the profile
         // listed is alive here, so it still carries the group; a named
         // `type: direct` member is health-gated and refused when dead.
-        let any_alive = self.any_alive(members);
         let all_dead = |shown: Arc<str>| Pick::Rejected {
             reason: Arc::from(format!(
                 "every member of group {} is unavailable",
@@ -628,7 +641,7 @@ impl Group {
                     .or_else(|| Some(default_selected.clone()).filter(|name| !name.is_empty()));
                 if let Some(chosen) = chosen {
                     if let Some(node) = members.find(&chosen) {
-                        if !any_alive && self.parts.explicit_url {
+                        if !self.any_alive(members) && self.parts.explicit_url {
                             return all_dead(node.name().clone());
                         }
                         return Pick::Node(node.clone());
@@ -643,14 +656,14 @@ impl Group {
                         };
                     }
                 }
-                if !any_alive && self.parts.explicit_url {
+                if !self.any_alive(members) && self.parts.explicit_url {
                     return all_dead(first.name().clone());
                 }
                 Pick::Node(first.clone())
             }
             Policy::UrlTest { tolerance } => {
                 let picked = self.url_test_pick(members, *tolerance);
-                if !any_alive && picked.exits_direct() {
+                if !self.any_alive(members) && Self::exits_direct(&picked, flow, host, 64) {
                     return all_dead(first.name().clone());
                 }
                 Pick::Node(picked)
@@ -674,7 +687,7 @@ impl Group {
                 } else {
                     nodes.get(index).unwrap_or(first)
                 };
-                if !any_alive && picked.exits_direct() {
+                if !self.any_alive(members) && Self::exits_direct(picked, flow, host, 64) {
                     all_dead(first.name().clone())
                 } else {
                     Pick::Node(picked.clone())
@@ -697,7 +710,9 @@ impl Group {
                 }
                 match nodes.iter().find(|node| node.live_for(url)) {
                     Some(node) => Pick::Node(node.clone()),
-                    None if first.exits_direct() => all_dead(first.name().clone()),
+                    None if Self::exits_direct(first, flow, host, 64) => {
+                        all_dead(first.name().clone())
+                    }
                     None => Pick::Node(first.clone()),
                 }
             }
@@ -707,7 +722,7 @@ impl Group {
                     Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
                     None => {
                         let picked = nodes.get(index).unwrap_or(first);
-                        if picked.exits_direct() {
+                        if Self::exits_direct(picked, flow, host, 64) {
                             all_dead(first.name().clone())
                         } else {
                             Pick::Node(picked.clone())
