@@ -3,3 +3,4 @@
 https://raw.githubusercontent.com/crossutility/Quantumult-X/ # Quantumult X's official repository, where its rewrite and snippet formats are shown.
 https://github.com/crossutility/Quantumult-X/raw/ # The same repository, in GitHub's other raw-file form.
 https://manual.nssurge.com/ # Surge's official manual, the specification of module and script behaviour.
+https://raw.githubusercontent.com/hxzl666/concord-rust/ # Concord's own repository; the README's OpenClash install script is tracked here.
