@@ -287,12 +287,6 @@ pub fn rule_disables(body: Value) -> Option<Vec<(usize, bool)>> {
     }
 }
 
-#[derive(Serialize)]
-pub struct Rules<'a> {
-    #[serde(serialize_with = "rule_seq_at_wrap")]
-    pub rules: &'a [RuleView],
-}
-
 pub struct PagedRules<'a> {
     pub rules: &'a [RuleView],
     pub offset: usize,
@@ -315,10 +309,6 @@ impl Serialize for RuleSeqAt<'_> {
     }
 }
 
-fn rule_seq_at_wrap<S: Serializer>(rules: &[RuleView], serializer: S) -> Result<S::Ok, S::Error> {
-    rule_seq_at(rules, 0, serializer)
-}
-
 #[derive(Serialize)]
 struct Rule<'a> {
     index: usize,
@@ -338,23 +328,6 @@ struct RuleExtra {
     hit_at: Rfc3339Time,
     miss_count: u64,
     miss_at: Rfc3339Time,
-}
-
-fn rule_seq<S: Serializer>(rules: &[RuleView], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(rules.iter().enumerate().map(|(index, rule)| Rule {
-        index,
-        kind: &rule.kind,
-        payload: &rule.payload,
-        proxy: &rule.target,
-        size: -1,
-        extra: RuleExtra {
-            disabled: rule.disabled,
-            hit_count: rule.hit_count,
-            hit_at: Rfc3339Time(rule.hit_at.saturating_mul(1000)),
-            miss_count: rule.miss_count,
-            miss_at: Rfc3339Time(rule.miss_at.saturating_mul(1000)),
-        },
-    }))
 }
 
 fn rule_seq_at<S: Serializer>(
@@ -1114,7 +1087,7 @@ pub(crate) mod tests {
         }
         for rules in [&[][..], rules.as_slice()] {
             assert_eq!(
-                serde_json::to_vec(&Rules { rules }).unwrap(),
+                serde_json::to_vec(&PagedRules { rules, offset: 0 }).unwrap(),
                 serde_json::to_vec(&legacy_rules(rules)).unwrap(),
             );
         }
