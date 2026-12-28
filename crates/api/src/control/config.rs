@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use concord_common::sync::lock;
 use concord_common::{CoreOptions, Origin};
@@ -113,10 +113,15 @@ impl Control {
     }
 
     async fn queue_reload(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        struct Waiter<'a>(&'a AtomicUsize);
+        impl Drop for Waiter<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         self.reload_waiters.fetch_add(1, Ordering::SeqCst);
-        let guard = self.profile_reload.clone().lock_owned().await;
-        self.reload_waiters.fetch_sub(1, Ordering::SeqCst);
-        guard
+        let _waiter = Waiter(&self.reload_waiters);
+        self.profile_reload.clone().lock_owned().await
     }
 
     /// Reloads queued behind the one in force; a test synchronization point.
