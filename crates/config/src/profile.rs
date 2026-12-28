@@ -7,6 +7,7 @@ use crate::Map;
 use crate::builtin::{self, is_builtin};
 use crate::dns::DnsConfig;
 use crate::error::{ConfigError, Result};
+use crate::filter::CompiledFilter;
 use crate::general::General;
 use crate::geox::GeoConfig;
 use crate::group::{GroupDef, GroupKind, find_group_cycle, parse_with_filter};
@@ -362,14 +363,11 @@ fn used_provider_issue(
     })
 }
 
-fn resolve_groups(
+fn parse_groups(
     raw: &RawConfig,
     names: &mut Names,
-    proxy_names: &[String],
-    provider_defs: &[ProxyProviderDef],
     report: &mut LoadReport,
-    quarantined_refs: &mut HashSet<String>,
-) -> Result<(Vec<GroupDef>, Vec<String>)> {
+) -> Result<(Vec<GroupDef>, Vec<Option<CompiledFilter>>)> {
     let mut groups = Vec::with_capacity(raw.proxy_groups.len());
     let mut filters = Vec::with_capacity(raw.proxy_groups.len());
     for (index, map) in raw.proxy_groups.iter().enumerate() {
@@ -396,6 +394,18 @@ fn resolve_groups(
         filters.push(filter.filter(|_| group.include_all_proxies));
         groups.push(group);
     }
+    Ok((groups, filters))
+}
+
+fn resolve_groups(
+    raw: &RawConfig,
+    names: &mut Names,
+    proxy_names: &[String],
+    provider_defs: &[ProxyProviderDef],
+    report: &mut LoadReport,
+    quarantined_refs: &mut HashSet<String>,
+) -> Result<(Vec<GroupDef>, Vec<String>)> {
+    let (mut groups, filters) = parse_groups(raw, names, report)?;
     if let Some(cycle) = find_group_cycle(&groups) {
         return Err(ConfigError::new(format!(
             "loop is detected in ProxyGroup, please check following ProxyGroups: [{}]",

@@ -482,18 +482,7 @@ pub(crate) async fn build(
         rule_sets: store,
         checked_mmdb: AtomicBool::new(false),
     });
-    // A fallback GeoIP filter needs the database the rules may not: fetch it
-    // now and report the outcome, but a failed fetch only leaves the filter
-    // lazy, as `fallback_filters` handles.
-    if profile.dns.enable
-        && !profile.dns.fallback.is_empty()
-        && profile.dns.fallback_filter.geoip
-        && !profile.dns.fallback_filter.geoip_code.is_empty()
-        && shared.geo.store.ensure(GeoFile::Mmdb).is_err()
-        && let Err(err) = fetch_geo(shared, &globals, GeoProblem::Missing(GeoFile::Mmdb)).await
-    {
-        tracing::warn!("[GEO] {err}");
-    }
+    fetch_fallback_mmdb(shared, &globals, &profile).await;
     let opts = sock_opts(&profile.general);
     let (dns, upstreams) =
         build_dns(shared, &globals, home, &profile, &rules, &trust, &opts).await?;
@@ -570,6 +559,21 @@ pub(crate) async fn build(
         globals,
         restore_selections: profile.store_selected,
     })
+}
+
+/// A fallback GeoIP filter needs the database the rules may not: fetch it
+/// now and report the outcome, but a failed fetch only leaves the filter
+/// lazy, as `fallback_filters` handles.
+async fn fetch_fallback_mmdb(shared: &Shared, globals: &Globals, profile: &Profile) {
+    if profile.dns.enable
+        && !profile.dns.fallback.is_empty()
+        && profile.dns.fallback_filter.geoip
+        && !profile.dns.fallback_filter.geoip_code.is_empty()
+        && shared.geo.store.ensure(GeoFile::Mmdb).is_err()
+        && let Err(err) = fetch_geo(shared, globals, GeoProblem::Missing(GeoFile::Mmdb)).await
+    {
+        tracing::warn!("[GEO] {err}");
+    }
 }
 
 fn build_inbounds(

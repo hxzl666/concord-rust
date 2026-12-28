@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -8,7 +7,7 @@ use std::time::Duration;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use concord_common::mesh::{MeshClaims, MeshControl};
 use concord_common::sync::lock;
-use concord_common::{Change, ClockOffset, CoreOptions, EventSink, Origin, RouteView, Tasks};
+use concord_common::{Change, ClockOffset, CoreOptions, Origin, RouteView, Tasks};
 use concord_config::Profile;
 use concord_config::tun::TunConfig;
 use concord_dns::{QueryError, QueryView};
@@ -63,6 +62,7 @@ pub(crate) mod tests;
 mod tun;
 #[cfg(all(test, unix))]
 mod tun_tests;
+mod types;
 use tun::TunSlot;
 mod update;
 mod views;
@@ -74,87 +74,10 @@ pub use mitm::{
     ResourceStatus,
 };
 pub use providers::Providers;
+pub(crate) use types::{Candidate, LifecycleObserver, RuntimeSettings};
+pub use types::{EngineConfig, OnCommitted, Outcome, ProfileFile, ProfileSource, SetupRequest};
 pub(crate) use update::same_home;
 pub use update::{TunPatch, UpdateRequest};
-
-pub struct EngineConfig {
-    pub sink: Arc<dyn EventSink>,
-    pub android: bool,
-    pub platform: Arc<dyn Platform>,
-}
-
-/// Where an apply reads its profile.
-pub enum ProfileSource {
-    /// The working profile; one that cannot be read or loaded leaves the built-in default.
-    Working,
-    /// The working profile as a core running on its own reloads it: one that cannot be read,
-    /// is empty or does not load changes nothing, and it is not written back.
-    Started,
-    /// A host's profile with its overlay merged over it, saved as the working profile once
-    /// installed.
-    Merged { path: String, overlay: String },
-    /// A whole profile that replaces the working one once installed. One that is empty or does
-    /// not load changes nothing.
-    Text(Vec<u8>),
-    /// As `Text`, but held by the host: never written to the working profile.
-    Inline(Vec<u8>),
-    /// As `Text`, from [`Engine::read_profile_file`] or [`Engine::read_started_file`].
-    File(ProfileFile),
-    /// A profile file read in place without overwriting `<home>/config.yaml`.
-    InPlaceFile(ProfileFile),
-}
-
-/// A profile file read before its apply waited for the config, and the home it was read in.
-pub struct ProfileFile {
-    pub(crate) bytes: Vec<u8>,
-    home: Arc<HomeDir>,
-}
-
-pub struct SetupRequest {
-    pub source: ProfileSource,
-    pub selected: BTreeMap<String, String>,
-    pub options: CoreOptions,
-}
-
-/// What an apply installs: the profile its request asked for, or the built-in default in place
-/// of one it rejected.
-struct Candidate {
-    built: apply::Built,
-    limits: concord_mitm::Limits,
-    save: Option<Vec<u8>>,
-    rejected: Option<Failure>,
-}
-
-type LifecycleObserver = Arc<dyn Fn() + Send + Sync>;
-
-/// How a commit a request handed over ended.
-pub enum Outcome<'a> {
-    /// The request's own profile or patch is in force, as `general`.
-    Installed {
-        general: &'a concord_config::general::General,
-    },
-    /// The built-in default is in force in place of the request's rejected profile.
-    InstalledDefault { log_level: concord_common::LogLevel },
-    /// The commit stopped before it installed anything.
-    Failed(&'a Failure),
-}
-
-/// Run by the task that commits a config once its outcome is settled: a setup's as soon as the
-/// config is in force, while the service handover may still be going on; an update's after its
-/// own reconcile. The config guard is still held, so callbacks run in commit order whether or
-/// not their request still waits. It may change its caller's own state and make synchronous
-/// engine calls; an engine method that waits for the config guard never returns.
-pub type OnCommitted = Box<dyn FnOnce(Outcome<'_>) + Send>;
-
-/// What a host sets on whichever runtime is in force. The lock is held while a value is
-/// written there and while a committed config's runtime is installed, so that one misses no
-/// change.
-#[derive(Default)]
-struct RuntimeSettings {
-    system_dns: Option<Vec<SocketAddr>>,
-    /// True while the external controller is configured; gates per-rule stats allocation.
-    rule_stats: bool,
-}
 
 pub struct Engine {
     initialized: AtomicBool,

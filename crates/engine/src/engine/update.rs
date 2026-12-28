@@ -246,16 +246,9 @@ impl Engine {
         .await
     }
 
-    async fn commit_update(
-        &self,
-        mut state: tokio::sync::OwnedMutexGuard<Option<Applied>>,
-        origin: Origin,
-        mut request: UpdateRequest,
-        on_committed: Option<super::OnCommitted>,
-    ) -> u64 {
-        let applied = state.as_mut().expect("checked before the hand-over");
-        let before = self.settings(applied);
-        let before_global_ua = applied.general.global_ua.clone();
+    /// Applies the general fields of `request`; returns whether the mode
+    /// moved and whether IPv6 flipped (which resets routes).
+    fn patch_general(&self, applied: &mut Applied, request: &mut UpdateRequest) -> (bool, bool) {
         let general = &mut applied.general;
         if let Some(port) = request.mixed_port {
             general.mixed_port = port;
@@ -293,7 +286,7 @@ impl Engine {
         if let Some(name) = request.interface_name.take() {
             general.interface_name = name;
         }
-        crate::lan::apply(general, &mut request);
+        crate::lan::apply(general, request);
         let mut live = self.shared.tunnel.live();
         if let Some(mode) = request.find_process_mode {
             general.find_process_mode = mode;
@@ -323,12 +316,26 @@ impl Engine {
             general.ipv6 = enabled;
         }
         self.shared.tunnel.set_live(live);
+        (moved, reset)
+    }
+
+    async fn commit_update(
+        &self,
+        mut state: tokio::sync::OwnedMutexGuard<Option<Applied>>,
+        origin: Origin,
+        mut request: UpdateRequest,
+        on_committed: Option<super::OnCommitted>,
+    ) -> u64 {
+        let applied = state.as_mut().expect("checked before the hand-over");
+        let before = self.settings(applied);
+        let before_global_ua = applied.general.global_ua.clone();
+        let (moved, reset) = self.patch_general(applied, &mut request);
         if let Some(runtime) = self.runtime() {
-            runtime.dns.set_ipv6(general.ipv6);
+            runtime.dns.set_ipv6(applied.general.ipv6);
             runtime.outbounds.set_dial_flags(
-                general.tcp_concurrent,
-                general.ipv6,
-                crate::apply::sock_opts(general),
+                applied.general.tcp_concurrent,
+                applied.general.ipv6,
+                crate::apply::sock_opts(&applied.general),
             );
             if let Some(enabled) = request.sniffing {
                 runtime.sniffer.set_enabled(enabled);
