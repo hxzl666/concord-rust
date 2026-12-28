@@ -15,6 +15,15 @@ use super::{
 };
 use crate::convert;
 
+/// The profile a core running on its own was started with.
+pub enum StartedProfile {
+    File(PathBuf),
+    /// Applied without persisting to `<home>/config.yaml`.
+    Inline(Vec<u8>),
+    /// The working `config.yaml` itself.
+    Working,
+}
+
 /// What `reload_profile_as` reads.
 pub enum Reload {
     Text(String),
@@ -38,16 +47,21 @@ fn core_options(options: Options) -> CoreOptions {
 }
 
 impl Control {
-    /// The file a core running on its own was started with, which a reload
-    /// that names no profile reads again, as mihomo's does.
-    pub fn set_profile_source(&self, path: PathBuf) {
-        *lock(&self.profile_source) = Some(ProfileOrigin::File(path));
-    }
-
-    /// An inline profile (`-config <base64>` / `CLASH_CONFIG_STRING`) applied without
-    /// persisting to `<home>/config.yaml`; reloads re-apply the same bytes.
-    pub fn set_inline_profile(&self, bytes: Vec<u8>) {
-        *lock(&self.profile_source) = Some(ProfileOrigin::Inline(bytes));
+    /// Records `started` as the profile reloads read again and applies it,
+    /// under the same lock as every other reload: a concurrent payload
+    /// cannot slip between recording the source and reading it.
+    pub async fn load_started_profile(
+        &self,
+        origin: Origin,
+        started: StartedProfile,
+    ) -> Result<ConfigApplyResult, ApiError> {
+        let _reloading = self.profile_reload.lock().await;
+        *lock(&self.profile_source) = Some(match started {
+            StartedProfile::File(path) => ProfileOrigin::File(path),
+            StartedProfile::Inline(bytes) => ProfileOrigin::Inline(bytes),
+            StartedProfile::Working => ProfileOrigin::Working,
+        });
+        self.reload_locked(origin, Reload::Started).await
     }
 
     /// Startup CLI/env overrides for standalone controller settings (`-ext-ctl`, `-ext-ui`, `-secret`).
@@ -76,6 +90,14 @@ impl Control {
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
         let _reloading = self.profile_reload.lock().await;
+        self.reload_locked(origin, reload).await
+    }
+
+    async fn reload_locked(
+        &self,
+        origin: Origin,
+        reload: Reload,
+    ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
         self.require_initialized()?;
         if self.host_owned() {
@@ -124,13 +146,16 @@ impl Control {
             failure => core_error(failure),
         };
         let params = ConfigApplyParams::default();
-        let applied = self
-            .config_apply_with(ticket, origin, source, params, profile_error, loads)
-            .await?;
-        if let Some(source) = new_source {
-            *lock(&self.profile_source) = Some(source);
-        }
-        Ok(applied)
+        self.config_apply_with(
+            ticket,
+            origin,
+            source,
+            params,
+            profile_error,
+            loads,
+            new_source,
+        )
+        .await
     }
 
     pub async fn config_apply_as(
@@ -154,7 +179,7 @@ impl Control {
             }
             (None, None) => ProfileSource::Working,
         };
-        self.config_apply_with(ticket, origin, source, params, core_error, false)
+        self.config_apply_with(ticket, origin, source, params, core_error, false, None)
             .await
     }
 
@@ -166,6 +191,7 @@ impl Control {
         params: ConfigApplyParams,
         error: impl FnOnce(Failure) -> ApiError,
         loads: bool,
+        new_source: Option<ProfileOrigin>,
     ) -> Result<ConfigApplyResult, ApiError> {
         self.require_initialized()?;
         let _answering = self.engine.hold_first_loads();
@@ -182,7 +208,7 @@ impl Control {
                     options: core_options(params.options),
                 },
                 host_credential,
-                Some(self.on_committed(ticket, host, loads)),
+                Some(self.on_committed(ticket, host, loads, new_source)),
             )
             .await
             .map_err(error)?;
@@ -192,11 +218,17 @@ impl Control {
     }
 
     /// Settles the commit on its own task, so a request that goes away leaves nothing undone.
-    fn on_committed(&self, ticket: LifeTicket, host: HostSettings, loads: bool) -> OnCommitted {
+    fn on_committed(
+        &self,
+        ticket: LifeTicket,
+        host: HostSettings,
+        loads: bool,
+        new_source: Option<ProfileOrigin>,
+    ) -> OnCommitted {
         let control = self.this.clone();
         Box::new(move |outcome| {
             if let Some(control) = control.upgrade() {
-                control.settle(ticket, outcome, host, loads);
+                control.settle(ticket, outcome, host, loads, new_source);
             }
         })
     }
@@ -204,9 +236,22 @@ impl Control {
     /// Publishes how a commit of `ticket` ended; the controller settings take effect only with
     /// the request's own profile or patch: a host's from what it sent, a core running on its
     /// own, when it `loads` its profile, from the profile it installed.
-    fn settle(&self, ticket: LifeTicket, outcome: Outcome<'_>, host: HostSettings, loads: bool) {
+    fn settle(
+        &self,
+        ticket: LifeTicket,
+        outcome: Outcome<'_>,
+        host: HostSettings,
+        loads: bool,
+        new_source: Option<ProfileOrigin>,
+    ) {
         match outcome {
             Outcome::Installed { general } => {
+                // In commit order, on the commit's own task: a request
+                // dropped after hand-over still leaves the origin naming
+                // the profile that was installed.
+                if let Some(source) = new_source {
+                    *lock(&self.profile_source) = Some(source);
+                }
                 self.bus.gate().set_level(general.log_level);
                 if loads {
                     let overrides = lock(&self.controller_overrides).clone();

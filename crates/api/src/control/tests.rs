@@ -244,13 +244,14 @@ async fn v6_controller_overrides_and_inline_profile_survive_reload() {
         secret: Some("cli-secret".into()),
         external_ui: Some("cli-ui".into()),
     });
-    control.set_inline_profile(
-        b"mixed-port: 0\nexternal-controller: 127.0.0.1:18888\nsecret: yaml-secret\nexternal-ui: yaml-ui\nrules:\n  - MATCH,DIRECT\n"
-            .to_vec(),
-    );
-
     control
-        .reload_profile_as(Origin::Host, Reload::Started)
+        .load_started_profile(
+            Origin::Host,
+            super::StartedProfile::Inline(
+                b"mixed-port: 0\nexternal-controller: 127.0.0.1:18888\nsecret: yaml-secret\nexternal-ui: yaml-ui\nrules:\n  - MATCH,DIRECT\n"
+                    .to_vec(),
+            ),
+        )
         .await
         .unwrap();
     let settings = control.external_controller();

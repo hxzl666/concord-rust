@@ -29,7 +29,7 @@ mod proxy;
 mod tests;
 mod tun;
 
-pub use config::Reload;
+pub use config::{Reload, StartedProfile};
 
 /// What the process that embeds the core knows and the core cannot find out.
 #[derive(Clone, Debug, Default)]

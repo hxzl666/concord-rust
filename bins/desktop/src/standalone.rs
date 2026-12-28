@@ -6,7 +6,9 @@ use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use concord_api::{Control, ControlService, ControllerOverrides, Delivery, EventStream};
+use concord_api::{
+    Control, ControlService, ControllerOverrides, Delivery, EventStream, StartedProfile,
+};
 use concord_proto::ApiError;
 use concord_proto::types::{CoreInitParams, Empty, LogEntry, LogLevel, LogWatchParams};
 use futures_util::StreamExt;
@@ -116,23 +118,23 @@ async fn start(control: &Arc<Control>, options: &Options) -> Result<PathBuf, Str
 /// `<home>/config.yaml`. A bad edit followed by SIGHUP leaves the running config and the working
 /// copy alone.
 async fn load(control: &Control, options: &Options, home: &Path) -> Result<(), String> {
-    let label = match &options.profile {
+    let (label, started) = match &options.profile {
         ProfileInput::File(config) => {
             let source = std::path::absolute(config)
                 .map_err(|err| format!("{}: {err}", config.display()))?;
-            let label = source.display().to_string();
-            control.set_profile_source(source);
-            label
+            (source.display().to_string(), StartedProfile::File(source))
         }
         ProfileInput::InlineBase64(raw) => {
             let bytes = cli::decode_base64_config(raw).map_err(|err| format!("<inline>: {err}"))?;
-            control.set_inline_profile(bytes);
-            "<inline>".to_owned()
+            ("<inline>".to_owned(), StartedProfile::Inline(bytes))
         }
-        ProfileInput::DefaultHomeConfig => home.join(CONFIG_FILE).display().to_string(),
+        ProfileInput::DefaultHomeConfig => (
+            home.join(CONFIG_FILE).display().to_string(),
+            StartedProfile::Working,
+        ),
     };
     let applied = control
-        .reload_profile_as(concord_api::Origin::Host, concord_api::Reload::Started)
+        .load_started_profile(concord_api::Origin::Host, started)
         .await
         .map_err(|err| format!("{label}: {err}"))?;
     for warning in applied.warnings {

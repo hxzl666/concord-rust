@@ -8,7 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use concord_api::{Control, ControlOptions, ControlService, EventBus, Origin, Reload};
+use concord_api::{
+    Control, ControlOptions, ControlService, EventBus, Origin, Reload, StartedProfile,
+};
 use concord_engine::{Engine, EngineConfig};
 use concord_platform::NativePlatform;
 use concord_proto::ErrorData;
@@ -61,13 +63,11 @@ async fn a_reload_that_read_its_profile_before_a_restart_is_refused_in_the_next_
         .status()
         .unwrap();
     assert!(made.success());
-    control.set_profile_source(fifo.clone());
-
     let reload = tokio::spawn({
         let control = control.clone();
         async move {
             control
-                .reload_profile_as(Origin::Controller, Reload::Started)
+                .load_started_profile(Origin::Controller, StartedProfile::File(fifo))
                 .await
         }
     });
@@ -124,12 +124,11 @@ async fn a_started_profile_read_before_the_home_switched_is_refused() {
         .status()
         .unwrap();
     assert!(made.success());
-    control.set_profile_source(fifo.clone());
     let reload = tokio::spawn({
         let control = control.clone();
         async move {
             control
-                .reload_profile_as(Origin::Controller, Reload::Started)
+                .load_started_profile(Origin::Controller, StartedProfile::File(fifo))
                 .await
         }
     });
@@ -169,12 +168,11 @@ async fn a_refused_reload_from_the_last_lifetime_leaves_the_next_one_as_it_is() 
         .status()
         .unwrap();
     assert!(made.success());
-    control.set_profile_source(fifo.clone());
     let reload = tokio::spawn({
         let control = control.clone();
         async move {
             control
-                .reload_profile_as(Origin::Controller, Reload::Started)
+                .load_started_profile(Origin::Controller, StartedProfile::File(fifo))
                 .await
         }
     });
@@ -280,8 +278,8 @@ async fn a_reload_refuses_a_pipe_and_takes_a_file_of_any_size() {
     );
     assert!(error.message.contains("open "), "{error:?}");
     timeout(PATIENCE, reload(&huge)).await.unwrap().unwrap();
-    control.set_profile_source(huge.clone());
-    let started = control.reload_profile_as(Origin::Controller, Reload::Started);
+    let started =
+        control.load_started_profile(Origin::Controller, StartedProfile::File(huge.clone()));
     timeout(PATIENCE, started).await.unwrap().unwrap();
     control.shutdown().await;
 }
