@@ -158,10 +158,39 @@ impl Node {
 
     fn live_with(&self, url: &concord_common::TestUrl, lockfree: bool) -> bool {
         // Iterative with a visited set: nesting depth is the profile's, and
-        // a depth cap would call a live member dead past it.
-        let mut stack = vec![self.clone()];
-        let mut seen = HashSet::new();
-        while let Some(node) = stack.pop() {
+        // a depth cap would call a live member dead past it. The stack and
+        // visited set start inline; only deep or wide nesting spills.
+        const INLINE: usize = 16;
+        let mut inline: [Option<Node>; INLINE] = std::array::from_fn(|_| None);
+        let mut depth = 0usize;
+        let mut spill: Vec<Node> = Vec::new();
+        let mut seen_inline = [0usize; INLINE];
+        let mut seen_count = 0usize;
+        let mut seen_spill: HashSet<usize> = HashSet::new();
+        let push = |node: Node,
+                    inline: &mut [Option<Node>; INLINE],
+                    depth: &mut usize,
+                    spill: &mut Vec<Node>| {
+            if let Some(slot) = inline.get_mut(*depth) {
+                *slot = Some(node);
+                *depth += 1;
+            } else {
+                spill.push(node);
+            }
+        };
+        push(self.clone(), &mut inline, &mut depth, &mut spill);
+        loop {
+            let node = if let Some(node) = spill.pop() {
+                node
+            } else if depth > 0 {
+                depth -= 1;
+                match inline.get_mut(depth).and_then(Option::take) {
+                    Some(node) => node,
+                    None => return false,
+                }
+            } else {
+                return false;
+            };
             match node {
                 Node::Leaf(_) => {
                     if node.is_direct_like()
@@ -175,7 +204,21 @@ impl Node {
                     }
                 }
                 Node::Group(group) => {
-                    if !seen.insert(Arc::as_ptr(&group) as usize) {
+                    let id = Arc::as_ptr(&group) as usize;
+                    let fresh = if seen_inline
+                        .get(..seen_count)
+                        .unwrap_or_default()
+                        .contains(&id)
+                    {
+                        false
+                    } else if let Some(slot) = seen_inline.get_mut(seen_count) {
+                        *slot = id;
+                        seen_count += 1;
+                        true
+                    } else {
+                        seen_spill.insert(id)
+                    };
+                    if !fresh {
                         continue;
                     }
                     let members = group.members();
@@ -187,13 +230,14 @@ impl Node {
                         }
                         crate::group::Emptiness::Quarantined => {}
                         crate::group::Emptiness::NotEmpty => {
-                            stack.extend(members.nodes().iter().cloned());
+                            for member in members.nodes() {
+                                push(member.clone(), &mut inline, &mut depth, &mut spill);
+                            }
                         }
                     }
                 }
             }
         }
-        false
     }
 
     pub fn same(&self, other: &Node) -> bool {
