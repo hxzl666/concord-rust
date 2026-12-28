@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use concord_common::sync::lock;
 use concord_common::{CoreOptions, Origin};
@@ -69,7 +70,7 @@ impl Control {
         // The ticket is taken before queueing: a reload that waits out a
         // shutdown and a new init belongs to the lifetime it arrived in.
         let ticket = self.life_ticket()?;
-        let reloading = self.profile_reload.clone().lock_owned().await;
+        let reloading = self.queue_reload().await;
         let started = match started {
             StartedProfile::File(path) => ProfileOrigin::File(path),
             StartedProfile::Inline(bytes) => ProfileOrigin::Inline(bytes),
@@ -106,9 +107,22 @@ impl Control {
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
-        let reloading = self.profile_reload.clone().lock_owned().await;
+        let reloading = self.queue_reload().await;
         self.reload_locked(ticket, origin, reload, None, reloading)
             .await
+    }
+
+    async fn queue_reload(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.reload_waiters.fetch_add(1, Ordering::SeqCst);
+        let guard = self.profile_reload.clone().lock_owned().await;
+        self.reload_waiters.fetch_sub(1, Ordering::SeqCst);
+        guard
+    }
+
+    /// Reloads queued behind the one in force; a test synchronization point.
+    #[doc(hidden)]
+    pub fn reload_waiters(&self) -> usize {
+        self.reload_waiters.load(Ordering::SeqCst)
     }
 
     async fn reload_locked(

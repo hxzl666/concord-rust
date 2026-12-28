@@ -331,7 +331,13 @@ async fn a_reload_queued_across_a_restart_is_refused_before_it_reads() {
                 .await
         }
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    timeout(PATIENCE, async {
+        while control.reload_waiters() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 
     control.shutdown().await;
     init(&control, b.path()).await;

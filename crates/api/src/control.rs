@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use concord_common::mesh::MeshControl;
@@ -85,6 +86,7 @@ pub struct Control {
     /// Serializes profile reloads so the origin written after an install
     /// is the profile that install left in force.
     profile_reload: std::sync::Arc<tokio::sync::Mutex<()>>,
+    reload_waiters: AtomicUsize,
     #[cfg(unix)]
     fds: AdoptedFds,
 }
@@ -137,6 +139,7 @@ impl Control {
                 controller_overrides: Mutex::new(ControllerOverrides::default()),
                 profile_source: Mutex::new(None),
                 profile_reload: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+                reload_waiters: AtomicUsize::new(0),
                 #[cfg(unix)]
                 fds: AdoptedFds::default(),
             }

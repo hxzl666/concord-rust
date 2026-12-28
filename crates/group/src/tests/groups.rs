@@ -198,6 +198,26 @@ async fn pinning_a_nested_select_probes_its_selected_member() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn pinning_a_dead_select_with_a_url_probes_its_selected_member() {
+    let rig = Rig::new(&config(&format!(
+        "  - {{name: inner, type: select, proxies: [b, c], url: '{TEST_URL}'}}\n  - {{name: f, type: fallback, proxies: [a, inner], url: '{TEST_URL}'}}\n"
+    )));
+    for name in ["b", "c"] {
+        rig.out.node(name).unwrap().health().record(
+            History::Configured,
+            &key(TEST_URL),
+            ProbeResult::Failed,
+        );
+    }
+    let staged = rig.out.stage_selection("f", "inner").unwrap();
+    assert_eq!(rig.leaf("f"), "a");
+    rig.out.probe_selection(&staged).await;
+    assert!(rig.out.settle_selection(staged));
+    assert_eq!(rig.leaf("f"), "b");
+    assert_eq!(rig.store.get("f").as_deref(), Some("inner"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn pinning_a_nested_url_test_group_probes_its_pick() {
     let rig = Rig::new(&config(&format!(
         "  - {{name: inner, type: url-test, proxies: [b, c], url: '{TEST_URL}'}}\n  - {{name: f, type: fallback, proxies: [a, inner], url: '{TEST_URL}'}}\n"

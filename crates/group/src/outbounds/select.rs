@@ -118,16 +118,31 @@ impl Outbounds {
     /// The leaf a probe of `node` reaches, following each group's pick, so
     /// the result lands where `live_for` reads it. A rejected pick probes
     /// the group itself.
-    fn probe_leaf(&self, node: &Node) -> Node {
-        let flow = dummy_flow(Address::new("", 0), Network::Tcp);
+    fn probe_leaf(&self, node: &Node, url: &crate::TestUrl) -> Node {
+        let dst = concord_download::http::Target::parse(url)
+            .map(|target| target.address())
+            .unwrap_or_else(|_| Address::new("", 0));
+        let host = dst.domain().map(str::to_string);
+        let flow = dummy_flow(dst, Network::Tcp);
         let mut node = node.clone();
         for _ in 0..=self.table.len() {
             match node {
                 Node::Leaf(_) => return node,
-                Node::Group(group) => match group.pick(&flow, None, Touch::No) {
-                    Pick::Node(next, _) => node = next,
-                    Pick::Rejected { .. } => return Node::Group(group),
-                },
+                Node::Group(group) => {
+                    // A select is judged by its selected member, even when
+                    // its own all-dead gate would refuse the pick.
+                    if matches!(group.policy(), Policy::Select { .. }) {
+                        match group.selected_member(&group.members()) {
+                            Some(next) => node = next,
+                            None => return Node::Group(group),
+                        }
+                        continue;
+                    }
+                    match group.pick(&flow, host.as_deref(), Touch::No) {
+                        Pick::Node(next, _) => node = next,
+                        Pick::Rejected { .. } => return Node::Group(group),
+                    }
+                }
             }
         }
         node
@@ -141,7 +156,7 @@ impl Outbounds {
             && let Some(node) = target.members().find(&staged.proxy)
         {
             let (url, expected) = (target.url(), target.expected());
-            let node = self.probe_leaf(node);
+            let node = self.probe_leaf(node, url);
             self.url_test_node(&node, url, expected, PROBE_TIMEOUT, History::Configured)
                 .await;
         }
