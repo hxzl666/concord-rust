@@ -13,9 +13,10 @@
   MMDB it needs and reports the outcome.
 - A `PUT /configs` payload replaces the working `config.yaml` and is what later reloads read; an inline
   startup profile still never touches it.
-- Groups: a plain `select` without `url:` is not health-gated; an all-dead health-checked group dials a dead
-  proxy but refuses a direct exit; a smart group's first choice stands until ejection; a barred flow through
-  a group holding `TAILSCALE` reports the barred node.
+- Groups: a plain `select` without `url:` is not health-gated, while a `select` with `url:` refuses when all
+  members are dead; an all-dead `url-test`/`fallback`/`load-balance`/`smart` group dials a dead proxy but
+  refuses a direct exit; a smart group's first choice stands until ejection; a barred flow through a group
+  holding `TAILSCALE` reports the barred node.
 
 ## 0.2.0
 
