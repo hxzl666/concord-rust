@@ -308,10 +308,7 @@ pub(crate) async fn process(
 ) {
     let mut ticker = interval_at(Instant::now() + period, period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // A lazy schedule's first round waits for a touch like every later one:
-    // testing at startup would mark members dead before any flow used the
-    // group, and an all-dead group then refuses the first flow outright.
-    let mut first = !check.skip_for_laziness();
+    let mut first = true;
     loop {
         if !first {
             tokio::select! {

@@ -493,7 +493,11 @@ fn resolve_groups(
             );
             group.default_selected.clear();
         }
-        if group.kind != GroupKind::Select && had_proxies && group.interval == 0 {
+        if group.kind != GroupKind::Select
+            && had_proxies
+            && group.interval == 0
+            && !group.interval_written_zero
+        {
             group.interval = DEFAULT_GROUP_INTERVAL;
         }
     }

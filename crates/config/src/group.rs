@@ -77,6 +77,8 @@ pub struct GroupDef {
     pub interval: u32,
     /// Kept before group defaults; base-0 strings and floats are not decimal zero here.
     pub interval_is_zero: bool,
+    /// `interval: 0` was written: no periodic check, unlike an absent interval's default.
+    pub interval_written_zero: bool,
     pub timeout: u32,
     pub max_failed_times: u32,
     pub empty_fallback: String,
@@ -216,6 +218,7 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         url: url.and_then(TestUrl::new),
         interval: f.u32("interval").map_err(decode)?,
         interval_is_zero: interval_is_zero(map),
+        interval_written_zero: map.contains_key("interval") && interval_is_zero(map),
         timeout: f.u32("timeout").map_err(decode)?,
         max_failed_times: f.u32("max-failed-times").map_err(decode)?,
         empty_fallback: f.string("empty-fallback").map_err(decode)?,
