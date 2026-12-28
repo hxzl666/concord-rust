@@ -597,12 +597,12 @@ impl Group {
             };
         };
         // A member never tested counts as alive, so a cold group still dials.
-        // Once every member is known dead at this group's test URL, refuse:
-        // dialing a dead member only to fail is not a leak, but picking one
-        // (or the direct COMPATIBLE stand-in) as if it could carry traffic is
-        // how an all-dead group used to exit on the host's own address. A
-        // DIRECT or COMPATIBLE member the profile listed is alive here, so an
-        // explicit direct member still carries the group.
+        // Once every member is known dead at this group's test URL, a pick
+        // that would exit direct is refused: that is how an all-dead group
+        // used to leak on the host's own address. A dead proxy member is
+        // still dialed; it may have recovered, and failing through it is
+        // not a leak. A DIRECT or COMPATIBLE member the profile listed is
+        // alive here, so an explicit direct member still carries the group.
         let any_alive = self.any_alive(members);
         let all_dead = |shown: Arc<str>| Pick::Rejected {
             reason: Arc::from(format!(
@@ -642,15 +642,13 @@ impl Group {
                 Pick::Node(first.clone())
             }
             Policy::UrlTest { tolerance } => {
-                if !any_alive {
+                let picked = self.url_test_pick(members, *tolerance);
+                if !any_alive && picked.is_direct_like() {
                     return all_dead(first.name().clone());
                 }
-                Pick::Node(self.url_test_pick(members, *tolerance))
+                Pick::Node(picked)
             }
             Policy::Smart { .. } => {
-                if !any_alive {
-                    return all_dead(first.name().clone());
-                }
                 let index = self
                     .smart
                     .as_ref()
@@ -659,7 +657,14 @@ impl Group {
                 // at the test URL must not win over a live one.
                 match self.live_index(members, index) {
                     Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
-                    None => all_dead(first.name().clone()),
+                    None => {
+                        let picked = nodes.get(index).unwrap_or(first);
+                        if picked.is_direct_like() {
+                            all_dead(first.name().clone())
+                        } else {
+                            Pick::Node(picked.clone())
+                        }
+                    }
                 }
             }
             Policy::Fallback => {
@@ -679,17 +684,22 @@ impl Group {
                 }
                 match nodes.iter().find(|node| node.live_for(url)) {
                     Some(node) => Pick::Node(node.clone()),
-                    None => all_dead(first.name().clone()),
+                    None if first.is_direct_like() => all_dead(first.name().clone()),
+                    None => Pick::Node(first.clone()),
                 }
             }
             Policy::LoadBalance(strategy) => {
-                if !any_alive {
-                    return all_dead(first.name().clone());
-                }
                 let index = strategy.pick(nodes, flow, host, &self.parts.url, touch == Touch::Yes);
                 match self.live_index(members, index) {
                     Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
-                    None => all_dead(first.name().clone()),
+                    None => {
+                        let picked = nodes.get(index).unwrap_or(first);
+                        if picked.is_direct_like() {
+                            all_dead(first.name().clone())
+                        } else {
+                            Pick::Node(picked.clone())
+                        }
+                    }
                 }
             }
             Policy::Relay => Pick::Rejected {
