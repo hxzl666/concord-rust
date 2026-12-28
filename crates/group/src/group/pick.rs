@@ -3,7 +3,7 @@ use std::sync::Arc;
 use concord_common::FlowMeta;
 use concord_common::sync::lock;
 
-use super::{Cached, Emptiness, Group, Members, Node, Pick, Policy, Touch};
+use super::{Cached, Emptiness, Group, Members, Node, Pick, PickMeta, Policy, Touch};
 #[cfg(test)]
 use super::{URL_TEST_SCANS, fire_fastest_mid_scan};
 use crate::TestUrl;
@@ -19,17 +19,15 @@ impl Group {
 
     /// A health-checked group whose members are all known dead. The walk
     /// refuses a direct exit through such a group; a dead proxy still dials.
-    pub(crate) fn all_dead_health_gated(&self) -> bool {
+    fn all_dead_health_gated(&self, members: &Arc<Members>) -> bool {
         matches!(
             self.parts.policy,
             Policy::UrlTest { .. }
                 | Policy::Smart { .. }
                 | Policy::Fallback
                 | Policy::LoadBalance(_)
-        ) && {
-            let members = self.members();
-            members.emptiness() == Emptiness::NotEmpty && !self.any_alive(&members)
-        }
+        ) && members.emptiness() == Emptiness::NotEmpty
+            && !self.any_alive(members)
     }
 
     fn empty_pick(&self, members: &Arc<Members>) -> Option<Pick> {
@@ -41,7 +39,13 @@ impl Group {
                 // not loaded, a filter that matched nothing, or members that
                 // were all set aside must refuse rather than leak direct.
                 if self.parts.explicit_fallback {
-                    return Some(Pick::Node(Node::Leaf(self.parts.empty_fallback.clone())));
+                    return Some(Pick::Node(
+                        Node::Leaf(self.parts.empty_fallback.clone()),
+                        PickMeta {
+                            via_empty_fallback: true,
+                            all_dead_health_gated: false,
+                        },
+                    ));
                 }
                 Some(Pick::Rejected {
                     reason: Arc::from(format!(
@@ -104,7 +108,7 @@ impl Group {
             )),
             shown,
         };
-        match &self.parts.policy {
+        let pick = match &self.parts.policy {
             Policy::Select { default_selected } => {
                 let chosen = self
                     .parts
@@ -117,7 +121,7 @@ impl Group {
                         if !self.any_alive(members) && self.parts.explicit_url {
                             return all_dead(node.name().clone());
                         }
-                        return Pick::Node(node.clone());
+                        return Pick::Node(node.clone(), PickMeta::default());
                     }
                     let ghost = members.ghosts().iter().find(|ghost| ghost.name == chosen);
                     if ghost.is_some() || self.parts.quarantined.contains(&*chosen) {
@@ -132,9 +136,11 @@ impl Group {
                 if !self.any_alive(members) && self.parts.explicit_url {
                     return all_dead(first.name().clone());
                 }
-                Pick::Node(first.clone())
+                Pick::Node(first.clone(), PickMeta::default())
             }
-            Policy::UrlTest { tolerance } => Pick::Node(self.url_test_pick(members, *tolerance)),
+            Policy::UrlTest { tolerance } => {
+                Pick::Node(self.url_test_pick(members, *tolerance), PickMeta::default())
+            }
             Policy::Smart { .. } => {
                 let epoch = self.health_watch.epoch();
                 let index = self
@@ -154,7 +160,7 @@ impl Group {
                 } else {
                     nodes.get(index).unwrap_or(first)
                 };
-                Pick::Node(picked.clone())
+                Pick::Node(picked.clone(), PickMeta::default())
             }
             Policy::Fallback => {
                 let url = &self.parts.url;
@@ -162,7 +168,7 @@ impl Group {
                     && let Some(node) = members.find(&pin)
                 {
                     if node.live_for(url) {
-                        return Pick::Node(node.clone());
+                        return Pick::Node(node.clone(), PickMeta::default());
                     }
                     let selections = &self.parts.shared.selections;
                     if !selections.is_probing(&self.parts.name)
@@ -172,21 +178,39 @@ impl Group {
                     }
                 }
                 match nodes.iter().find(|node| node.live_for(url)) {
-                    Some(node) => Pick::Node(node.clone()),
-                    None => Pick::Node(first.clone()),
+                    Some(node) => Pick::Node(node.clone(), PickMeta::default()),
+                    None => Pick::Node(first.clone(), PickMeta::default()),
                 }
             }
             Policy::LoadBalance(strategy) => {
                 let index = strategy.pick(nodes, flow, host, &self.parts.url, touch == Touch::Yes);
                 match self.live_index(members, index) {
-                    Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
-                    None => Pick::Node(nodes.get(index).unwrap_or(first).clone()),
+                    Some(live) => Pick::Node(
+                        nodes.get(live).unwrap_or(first).clone(),
+                        PickMeta::default(),
+                    ),
+                    None => Pick::Node(
+                        nodes.get(index).unwrap_or(first).clone(),
+                        PickMeta::default(),
+                    ),
                 }
             }
             Policy::Relay => Pick::Rejected {
                 reason: Arc::from("relay groups are not supported by this core"),
                 shown: Arc::from(""),
             },
+        };
+        // Stamped after the pick, on the same members snapshot, so members
+        // dying mid-pick count and a provider landing after it does not.
+        match pick {
+            Pick::Node(node, meta) => Pick::Node(
+                node,
+                PickMeta {
+                    all_dead_health_gated: self.all_dead_health_gated(members),
+                    ..meta
+                },
+            ),
+            rejected => rejected,
         }
     }
     /// `index` when that member is live, else the first live member's index,

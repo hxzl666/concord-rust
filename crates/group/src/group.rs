@@ -66,15 +66,25 @@ pub(super) fn fire_fastest_mid_scan() {
     }
 }
 
+/// How a pick was made, for the walk's direct-exit guard.
+#[derive(Clone, Copy, Default)]
+pub struct PickMeta {
+    /// The leaf stands in for an empty group via an explicit `empty-fallback`.
+    pub via_empty_fallback: bool,
+    /// The picking group is health-checked and every member was known dead
+    /// in the snapshot the pick used.
+    pub all_dead_health_gated: bool,
+}
+
 pub enum Pick {
-    Node(Node),
+    Node(Node, PickMeta),
     Rejected { reason: Arc<str>, shown: Arc<str> },
 }
 
 impl Pick {
     pub fn name(&self) -> &str {
         match self {
-            Pick::Node(node) => node.name(),
+            Pick::Node(node, _) => node.name(),
             Pick::Rejected { shown, .. } => shown,
         }
     }

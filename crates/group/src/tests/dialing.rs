@@ -518,6 +518,20 @@ async fn a_deeply_nested_plain_select_chain_still_refuses_a_direct_exit() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_empty_fallback_naming_a_dead_member_does_not_carry_it() {
+    // The fallback leaf and the member leaf are one Arc; the exemption is
+    // for a group that is empty, not for a member that is dead.
+    let rig = Rig::new(&format!(
+        "proxies:\n  - {{name: a, type: direct}}\nproxy-groups:\n  - {{name: g, type: fallback, proxies: [a], url: '{TEST_URL}', empty-fallback: a}}\n  - {{name: inner, type: select, proxies: [a], empty-fallback: a}}\n  - {{name: outer, type: fallback, proxies: [inner], url: '{TEST_URL}'}}\n"
+    ));
+    rig.book.get("a").fail.store(true, Ordering::SeqCst);
+    rig.test("a").await;
+    assert_eq!(rig.leaf("g"), "<rejected>");
+    assert_eq!(rig.leaf("outer"), "<rejected>");
+    assert_eq!(connects(&rig, "DIRECT"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn reaches_follows_a_dialer_proxy_into_a_group() {
     let rig = Rig::new(
         "proxies:\n  - {name: TAILSCALE, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: x, type: socks5, server: 127.0.0.1, port: 2, dialer-proxy: g}\n  - {name: y, type: socks5, server: 127.0.0.1, port: 3, dialer-proxy: x}\nproxy-groups:\n  - {name: g, type: select, proxies: [TAILSCALE]}\n  - {name: empty, type: fallback, include-all-proxies: true, filter: zzz, empty-fallback: x}\n",

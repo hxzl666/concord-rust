@@ -328,15 +328,13 @@ impl Outbounds {
         // explicit `empty-fallback` still carry it. Checked here, on the
         // leaf the walk actually reaches, so nested picks cannot diverge.
         let mut refuse_direct: Option<Arc<str>> = None;
-        let mut explicit_fallbacks: Vec<Arc<Leaf>> = Vec::new();
+        let mut via_empty_fallback = false;
         for _ in 0..=self.table.len() {
-            if let Node::Leaf(leaf) = &node
+            if matches!(node, Node::Leaf(_))
                 && let Some(reason) = &refuse_direct
                 && node.exits_direct()
                 && !node.is_direct_like()
-                && !explicit_fallbacks
-                    .iter()
-                    .any(|fallback| Arc::ptr_eq(fallback, leaf))
+                && !via_empty_fallback
             {
                 return Err(reason.clone());
             }
@@ -344,14 +342,15 @@ impl Outbounds {
                 Break(answer) => return Ok(answer),
                 Continue(group) => group,
             };
-            if let Some(fallback) = group.explicit_empty_fallback() {
-                explicit_fallbacks.push(fallback.clone());
-            }
-            node = match group.pick(flow, host, touch) {
-                Pick::Node(next) => next,
+            let meta = match group.pick(flow, host, touch) {
+                Pick::Node(next, meta) => {
+                    node = next;
+                    meta
+                }
                 Pick::Rejected { reason, .. } => return Err(reason),
             };
-            if group.all_dead_health_gated() {
+            via_empty_fallback = meta.via_empty_fallback;
+            if meta.all_dead_health_gated {
                 refuse_direct = Some(Arc::from(format!(
                     "every member of group {} is unavailable",
                     group.name()
