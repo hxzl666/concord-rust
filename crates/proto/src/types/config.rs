@@ -249,6 +249,8 @@ dto! {
         pub geo_auto_update: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub geo_update_interval: Option<i64>,
+        /// `geox-url` keys as `GET /configs` writes them (`geo-ip`/`mmdb`/`asn`/`geo-site`);
+        /// `geoip`/`geosite` are accepted too.
         #[serde(default)]
         pub geox_url: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

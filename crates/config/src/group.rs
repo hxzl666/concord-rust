@@ -108,8 +108,15 @@ fn format_error() -> ConfigError {
     ConfigError::new("format error")
 }
 
+fn interval_value(map: &Map) -> Option<&Value> {
+    // Keys fold case in `Fields`, first spelling winning, as there.
+    map.iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("interval"))
+        .map(|(_, value)| value)
+}
+
 fn interval_is_zero(map: &Map) -> bool {
-    match map.get("interval") {
+    match interval_value(map) {
         None | Some(Value::Null) => true,
         Some(Value::String(text)) => text.trim().parse::<u64>().is_ok_and(|n| n == 0),
         Some(value) => value.as_u64() == Some(0),
@@ -218,7 +225,7 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         url: url.and_then(TestUrl::new),
         interval: f.u32("interval").map_err(decode)?,
         interval_is_zero: interval_is_zero(map),
-        interval_written_zero: map.contains_key("interval") && interval_is_zero(map),
+        interval_written_zero: interval_value(map).is_some() && interval_is_zero(map),
         timeout: f.u32("timeout").map_err(decode)?,
         max_failed_times: f.u32("max-failed-times").map_err(decode)?,
         empty_fallback: f.string("empty-fallback").map_err(decode)?,

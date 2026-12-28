@@ -85,9 +85,12 @@ impl Control {
         }
         let started = lock(&self.profile_source).clone();
         let loads = origin == Origin::Host || matches!(reload, Reload::Started);
-        let mut new_source_path = None;
+        let mut new_source = None;
         let source = match reload {
-            Reload::Text(text) => ProfileSource::Text(text.into_bytes()),
+            Reload::Text(text) => {
+                new_source = Some(ProfileOrigin::Working);
+                ProfileSource::Text(text.into_bytes())
+            }
             Reload::Path(path) => {
                 if !Path::new(&path).is_absolute() {
                     return Err(ApiError::invalid_field(
@@ -100,7 +103,7 @@ impl Control {
                     .read_profile_file(path.clone())
                     .await
                     .map_err(|failure| ApiError::invalid_field("path", failure.to_string()))?;
-                new_source_path = Some(PathBuf::from(path));
+                new_source = Some(ProfileOrigin::File(PathBuf::from(path)));
                 ProfileSource::InPlaceFile(file)
             }
             Reload::Started => match started {
@@ -111,7 +114,7 @@ impl Control {
                         .map_err(|failure| ApiError::internal(failure.to_string()))?,
                 ),
                 Some(ProfileOrigin::Inline(bytes)) => ProfileSource::Inline(bytes),
-                None => ProfileSource::Started,
+                Some(ProfileOrigin::Working) | None => ProfileSource::Started,
             },
         };
         let profile_error = |failure: Failure| match failure {
@@ -123,8 +126,8 @@ impl Control {
         let applied = self
             .config_apply_with(ticket, origin, source, params, profile_error, loads)
             .await?;
-        if let Some(path) = new_source_path {
-            *lock(&self.profile_source) = Some(ProfileOrigin::File(path));
+        if let Some(source) = new_source {
+            *lock(&self.profile_source) = Some(source);
         }
         Ok(applied)
     }

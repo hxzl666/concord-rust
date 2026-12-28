@@ -456,15 +456,21 @@ impl Engine {
 
 fn apply_geox_url(urls: &mut crate::resources::GeoUrls, entries: BTreeMap<String, String>) {
     for (kind, link) in entries {
-        if kind.eq_ignore_ascii_case("geoip") {
+        if kind.eq_ignore_ascii_case("geoip") || kind.eq_ignore_ascii_case("geo-ip") {
             if !link.is_empty() {
                 tracing::warn!(
-                    "geox-url: ignoring geoip; GeoIP.dat is not read, use geox-url.mmdb"
+                    "geox-url: ignoring {kind}; GeoIP.dat is not read, use geox-url.mmdb"
                 );
             }
             continue;
         }
-        if !urls.set(&kind, link) {
+        // The controller's display keys round-trip: `geo-site` is `geosite`.
+        let kind = if kind.eq_ignore_ascii_case("geo-site") {
+            "geosite"
+        } else {
+            &kind
+        };
+        if !urls.set(kind, link) {
             tracing::warn!("geox-url: unknown geo resource {kind:?}");
         }
     }
@@ -725,6 +731,22 @@ mod tests {
             ]),
         );
         assert_eq!(urls.mmdb, "https://example.test/Country.mmdb");
+
+        apply_geox_url(
+            &mut urls,
+            BTreeMap::from([
+                (
+                    "geo-ip".to_string(),
+                    "https://example.test/GeoIP.dat".to_string(),
+                ),
+                (
+                    "geo-site".to_string(),
+                    "https://example.test/display-GeoSite.dat".to_string(),
+                ),
+            ]),
+        );
+        assert_eq!(urls.mmdb, "https://example.test/Country.mmdb");
+        assert_eq!(urls.geosite, "https://example.test/display-GeoSite.dat");
     }
 
     /// A firmlink, like a bind mount, keeps its own canonical path.

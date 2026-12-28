@@ -76,9 +76,16 @@ fn group_text_coercion_does_not_make_an_explicit_runtime_override() {
     assert_eq!(def.interval, 90);
     assert_eq!(def.empty_fallback, "DIRECT");
     assert_eq!(def.url, None);
-    assert!(def.interval_is_zero);
+    assert!(!def.interval_is_zero);
+    assert!(!def.interval_written_zero);
     // The fallback was written, in folded case: it counts as explicit.
     assert!(def.explicit_empty_fallback);
+
+    for options in [json!({"INTERVAL": 0}), json!({"Interval": "0"})] {
+        let def = group(options);
+        assert_eq!(def.interval, 0);
+        assert!(def.interval_is_zero && def.interval_written_zero);
+    }
 
     let def = group(json!({"URL": "https://folded.test/", "url": "https://exact.test/"}));
     assert_eq!(def.url.as_deref(), Some("https://exact.test/"));
@@ -132,6 +139,14 @@ fn resolved_group_defaults_keep_the_original_interval_and_builtin_origin() {
             .unwrap()
             .builtin_global
     );
+
+    let profile = load_str(
+        "proxy-groups: [{name: g, type: url-test, proxies: [DIRECT], INTERVAL: 0}]",
+        &options,
+    )
+    .unwrap();
+    assert_eq!(profile.groups[0].interval, 0);
+    assert!(profile.groups[0].interval_written_zero);
 
     let profile = load_str(
         "proxy-groups: [{name: GLOBAL, type: select, proxies: [DIRECT]}]",

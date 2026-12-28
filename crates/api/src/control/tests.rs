@@ -270,6 +270,24 @@ async fn v6_controller_overrides_and_inline_profile_survive_reload() {
     assert_eq!(settings.borrow().external_ui, "cli-ui");
     assert_eq!(std::fs::read_to_string(&sentinel_path).unwrap(), sentinel);
 
+    // A payload replaces the working profile and becomes what a later reload
+    // reads: it does not roll back to the inline bytes it superseded.
+    let payload = "mixed-port: 0\nexternal-controller: 127.0.0.1:18888\nsecret: payload-secret\nexternal-ui: payload-ui\nrules:\n  - MATCH,DIRECT\n";
+    control
+        .reload_profile_as(Origin::Controller, Reload::Text(payload.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&sentinel_path).unwrap(), payload);
+    control.set_cli_controller_overrides(ControllerOverrides::default());
+    control
+        .reload_profile_as(Origin::Controller, Reload::Started)
+        .await
+        .unwrap();
+    assert_eq!(settings.borrow().address, "127.0.0.1:18888");
+    assert_eq!(settings.borrow().secret, "payload-secret");
+    assert_eq!(settings.borrow().external_ui, "payload-ui");
+    assert_eq!(std::fs::read_to_string(&sentinel_path).unwrap(), payload);
+
     // Embedded host mode (profile_controller = false) ignores CLI overrides completely.
     let embedded_home = tempfile::tempdir().unwrap();
     std::fs::write(

@@ -66,6 +66,8 @@ pub struct ControllerOverrides {
 pub(super) enum ProfileOrigin {
     File(PathBuf),
     Inline(Vec<u8>),
+    /// A payload installed as the working `config.yaml`; reloads read it back.
+    Working,
 }
 
 pub struct Control {
