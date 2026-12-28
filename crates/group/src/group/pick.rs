@@ -136,33 +136,7 @@ impl Group {
         };
         match &self.parts.policy {
             Policy::Select { default_selected } => {
-                let chosen = self
-                    .parts
-                    .shared
-                    .selections
-                    .get(&self.parts.name)
-                    .or_else(|| Some(default_selected.clone()).filter(|name| !name.is_empty()));
-                if let Some(chosen) = chosen {
-                    if let Some(node) = members.find(&chosen) {
-                        if !self.any_alive(members) && self.parts.explicit_url {
-                            return all_dead(node.name().clone());
-                        }
-                        return Pick::Node(node.clone(), PickMeta::default());
-                    }
-                    let ghost = members.ghosts().iter().find(|ghost| ghost.name == chosen);
-                    if ghost.is_some() || self.parts.quarantined.contains(&*chosen) {
-                        return Pick::Rejected {
-                            reason: Arc::from(format!(
-                                "the selected node {chosen} is not supported by this core"
-                            )),
-                            shown: ghost.map_or_else(|| chosen.clone(), |ghost| ghost.name.clone()),
-                        };
-                    }
-                }
-                if !self.any_alive(members) && self.parts.explicit_url {
-                    return all_dead(first.name().clone());
-                }
-                Pick::Node(first.clone(), PickMeta::default())
+                self.select_pick(members, first, default_selected, &all_dead)
             }
             Policy::UrlTest { tolerance } => {
                 Pick::Node(self.url_test_pick(members, *tolerance), PickMeta::default())
@@ -227,6 +201,43 @@ impl Group {
             },
         }
     }
+
+    fn select_pick(
+        &self,
+        members: &Arc<Members>,
+        first: &Node,
+        default_selected: &Arc<str>,
+        all_dead: &dyn Fn(Arc<str>) -> Pick,
+    ) -> Pick {
+        let chosen = self
+            .parts
+            .shared
+            .selections
+            .get(&self.parts.name)
+            .or_else(|| Some(default_selected.clone()).filter(|name| !name.is_empty()));
+        if let Some(chosen) = chosen {
+            if let Some(node) = members.find(&chosen) {
+                if !self.any_alive(members) && self.parts.explicit_url {
+                    return all_dead(node.name().clone());
+                }
+                return Pick::Node(node.clone(), PickMeta::default());
+            }
+            let ghost = members.ghosts().iter().find(|ghost| ghost.name == chosen);
+            if ghost.is_some() || self.parts.quarantined.contains(&*chosen) {
+                return Pick::Rejected {
+                    reason: Arc::from(format!(
+                        "the selected node {chosen} is not supported by this core"
+                    )),
+                    shown: ghost.map_or_else(|| chosen.clone(), |ghost| ghost.name.clone()),
+                };
+            }
+        }
+        if !self.any_alive(members) && self.parts.explicit_url {
+            return all_dead(first.name().clone());
+        }
+        Pick::Node(first.clone(), PickMeta::default())
+    }
+
     /// `index` when that member is live, else the first live member's index,
     /// else `None`. Cached by health epoch and members id: a member dying
     /// moves the epoch, so a warm pick reuses the verdict lock-free. A
