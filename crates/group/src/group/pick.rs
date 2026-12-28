@@ -339,11 +339,19 @@ impl Group {
         let mut state = lock(&self.fast);
         let pin = shared.selections.get(&self.parts.name);
         let epoch = self.health_watch.epoch();
-        if let Some(cached) = &state.cached
+        // A nested group's members' health and selections do not move this
+        // group's epoch, so a cached pick (a dead leaf included) can go
+        // stale while a nested member turns live: never serve it, as
+        // `live_index` and `any_alive` already refuse their caches.
+        let nested = members
+            .nodes()
+            .iter()
+            .any(|node| matches!(node, Node::Group(_)));
+        if !nested
+            && let Some(cached) = &state.cached
             && cached.epoch == epoch
             && cached.members_id == members_id
             && cached.pin == pin
-            && (!matches!(cached.node, Node::Group(_)) || cached.node.live_for(url))
         {
             return cached.node.clone();
         }

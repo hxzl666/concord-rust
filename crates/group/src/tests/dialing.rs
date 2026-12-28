@@ -512,6 +512,25 @@ async fn a_nested_select_is_live_only_through_its_selected_member() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_url_test_pick_does_not_stay_cached_dead_when_a_nested_select_turns_live() {
+    // The url-test group first caches its dead direct member while the
+    // nested select's selected proxy is dead; switching the select to a
+    // live proxy moves no epoch of the url-test group, and the next pick
+    // must not serve the cached direct leaf.
+    let rig = Rig::new(&format!(
+        "proxies:\n  - {{name: d, type: direct}}\n  - {{name: p1, type: socks5, server: 127.0.0.1, port: 1}}\n  - {{name: p2, type: socks5, server: 127.0.0.1, port: 2}}\nproxy-groups:\n  - {{name: s, type: select, proxies: [p1, p2]}}\n  - {{name: u, type: url-test, proxies: [d, s], url: '{TEST_URL}', interval: 0}}\n"
+    ));
+    for name in ["d", "p1"] {
+        rig.book.get(name).fail.store(true, Ordering::SeqCst);
+        rig.test(name).await;
+    }
+    assert_eq!(rig.leaf("u"), "<rejected>");
+    rig.out.select("s", "p2").await.unwrap();
+    assert_eq!(rig.leaf("u"), "p2");
+    assert_eq!(connects(&rig, "DIRECT"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_deeply_nested_plain_select_chain_still_refuses_a_direct_exit() {
     let mut yaml = String::from("proxies:\n  - {name: a, type: direct}\nproxy-groups:\n");
     yaml.push_str("  - {name: g0, type: select, proxies: [a]}\n");
