@@ -714,7 +714,7 @@ mod tests {
             value["inboundType"].is_string(),
             "the inbound kind is real data"
         );
-        let mut marked = record("example.com", None);
+        let mut marked = self::record("example.com", None);
         marked.meta.dscp = 46;
         assert_eq!(serde_json::to_value(connection_info(&marked)).unwrap()["dscp"], 46);
     }

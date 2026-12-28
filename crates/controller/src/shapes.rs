@@ -495,7 +495,7 @@ pub fn configs(state: &GeneralState) -> Value {
             json!(values)
         }
     };
-    let general = json!({
+    let mut general = json!({
         "port": state.port,
         "socks-port": state.socks_port,
         "redir-port": state.redir_port,
