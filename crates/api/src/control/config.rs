@@ -95,9 +95,10 @@ impl Control {
         self.engine.set_cli_watchdog_options(&core_options(options));
     }
 
-    /// mihomo's `PUT /configs` for a core running on its own: the profile
+    /// mihomo's `PUT /configs` for a core running on its own: a text profile
     /// replaces the working `config.yaml` whole, after it validates, and is
-    /// applied as `concord run` applies it. A path must be absolute and inside
+    /// applied as `concord run` applies it; a path profile is read in place
+    /// and leaves `config.yaml` untouched. A path must be absolute and inside
     /// the home directory, as mihomo's safe paths are by default.
     pub async fn reload_profile_as(
         &self,
@@ -118,6 +119,12 @@ impl Control {
         started_override: Option<ProfileOrigin>,
         reloading: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<ConfigApplyResult, ApiError> {
+        // The ticket was taken before queueing on `profile_reload`: a reload
+        // that waited out a shutdown and a new init must not open its file
+        // in the new lifetime.
+        if self.engine.life_ticket().ok() != Some(ticket) {
+            return Err(core_error(Failure::EngineBusy("shutting_down")));
+        }
         self.require_initialized()?;
         if self.host_owned() {
             return Err(ApiError::unsupported_capability(
