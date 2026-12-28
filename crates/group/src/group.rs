@@ -653,18 +653,14 @@ impl Group {
                     .smart
                     .as_ref()
                     .map_or(0, |owner| owner.pick(self, members, flow, host, touch));
-                // The smart scorer does not read health: a member known dead
-                // at the test URL must not win over a live one.
-                match self.live_index(members, index) {
-                    Some(live) => Pick::Node(nodes.get(live).unwrap_or(first).clone()),
-                    None => {
-                        let picked = nodes.get(index).unwrap_or(first);
-                        if picked.is_direct_like() {
-                            all_dead(first.name().clone())
-                        } else {
-                            Pick::Node(picked.clone())
-                        }
-                    }
+                // The scorer's first choice stands even when a test round
+                // has marked it dead: the redial takes the next member, and
+                // `now` keeps naming the first choice until ejection.
+                let picked = nodes.get(index).unwrap_or(first);
+                if !any_alive && picked.is_direct_like() {
+                    all_dead(first.name().clone())
+                } else {
+                    Pick::Node(picked.clone())
                 }
             }
             Policy::Fallback => {
