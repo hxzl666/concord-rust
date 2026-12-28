@@ -3,20 +3,30 @@
     reason = "integration tests spawn the concord binary and connect to its HTTP controller"
 )]
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::{Child, Stdio};
+#[cfg(unix)]
 use std::sync::mpsc;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+#[cfg(unix)]
 use concord_test_support::port_to_bind_later;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_concord");
 
+#[cfg(unix)]
 struct Reaped(Child);
 
+#[cfg(unix)]
 impl Drop for Reaped {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -43,6 +53,7 @@ fn clean_cmd() -> Command {
     cmd
 }
 
+#[cfg(unix)]
 fn stdout_lines(child: &mut Child) -> mpsc::Receiver<String> {
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -54,6 +65,7 @@ fn stdout_lines(child: &mut Child) -> mpsc::Receiver<String> {
     rx
 }
 
+#[cfg(unix)]
 fn stderr_of(child: &mut Child) -> String {
     let mut text = String::new();
     if let Some(mut stderr) = child.stderr.take() {
@@ -62,6 +74,7 @@ fn stderr_of(child: &mut Child) -> String {
     text
 }
 
+#[cfg(unix)]
 fn wait_for_log(lines: &mpsc::Receiver<String>, needle: &str, within: Duration) -> Option<String> {
     let deadline = Instant::now() + within;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -77,6 +90,7 @@ fn wait_for_log(lines: &mpsc::Receiver<String>, needle: &str, within: Duration) 
     None
 }
 
+#[cfg(unix)]
 fn wait_tcp(port: u16, within: Duration) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let deadline = Instant::now() + within;
@@ -89,6 +103,7 @@ fn wait_tcp(port: u16, within: Duration) -> bool {
     false
 }
 
+#[cfg(unix)]
 fn http_get(port: u16, path: &str, secret: Option<&str>) -> Option<(u16, String)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
