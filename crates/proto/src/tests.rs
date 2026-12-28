@@ -298,7 +298,8 @@ fn general_state() -> Value {
             "autoRoute": false,
             "autoDetectInterface": false,
             "dnsHijack": [],
-            "mtu": 9000
+            "mtu": 9000,
+            "strictRoute": false
         },
         "selections": {}
     })

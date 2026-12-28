@@ -75,6 +75,7 @@ impl Control {
         origin: Origin,
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
+        let _reloading = self.profile_reload.lock().await;
         let ticket = self.life_ticket()?;
         self.require_initialized()?;
         if self.host_owned() {
