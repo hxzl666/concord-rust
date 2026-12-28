@@ -57,21 +57,23 @@ fn core_options(options: Options) -> CoreOptions {
 }
 
 impl Control {
-    /// Records `started` as the profile reloads read again and applies it,
-    /// under the same lock as every other reload: a concurrent payload
-    /// cannot slip between recording the source and reading it.
+    /// Applies `started` and, once it installs, records it as the profile
+    /// reloads read again, under the same lock as every other reload: a
+    /// concurrent payload cannot slip between reading it and recording it,
+    /// and a failed or cancelled load leaves the origin as it was.
     pub async fn load_started_profile(
         &self,
         origin: Origin,
         started: StartedProfile,
     ) -> Result<ConfigApplyResult, ApiError> {
         let reloading = self.profile_reload.clone().lock_owned().await;
-        *lock(&self.profile_source) = Some(match started {
+        let started = match started {
             StartedProfile::File(path) => ProfileOrigin::File(path),
             StartedProfile::Inline(bytes) => ProfileOrigin::Inline(bytes),
             StartedProfile::Working => ProfileOrigin::Working,
-        });
-        self.reload_locked(origin, Reload::Started, reloading).await
+        };
+        self.reload_locked(origin, Reload::Started, Some(started), reloading)
+            .await
     }
 
     /// Startup CLI/env overrides for standalone controller settings (`-ext-ctl`, `-ext-ui`, `-secret`).
@@ -100,13 +102,14 @@ impl Control {
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
         let reloading = self.profile_reload.clone().lock_owned().await;
-        self.reload_locked(origin, reload, reloading).await
+        self.reload_locked(origin, reload, None, reloading).await
     }
 
     async fn reload_locked(
         &self,
         origin: Origin,
         reload: Reload,
+        started_override: Option<ProfileOrigin>,
         reloading: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
@@ -117,9 +120,11 @@ impl Control {
                 "the host owns the profile",
             ));
         }
-        let started = lock(&self.profile_source).clone();
+        let started = started_override
+            .clone()
+            .or_else(|| lock(&self.profile_source).clone());
         let loads = origin == Origin::Host || matches!(reload, Reload::Started);
-        let mut new_source = None;
+        let mut new_source = started_override;
         let source = match reload {
             Reload::Text(text) => {
                 new_source = Some(ProfileOrigin::Working);
