@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use concord_common::{Outbound, OutboundInfo, OutboundKind};
@@ -122,6 +123,7 @@ impl Node {
             Node::Leaf(leaf)
                 if matches!(leaf.info().kind, OutboundKind::Direct | OutboundKind::Compatible)
                     && matches!(leaf.name().as_ref(), "DIRECT" | "COMPATIBLE")
+                    && leaf.provider().is_none()
         )
     }
 
@@ -147,17 +149,37 @@ impl Node {
     /// its members can. A group's own health record is never tested, so
     /// reading it would call an empty or all-dead nested group alive forever.
     pub fn live_for(&self, url: &concord_common::TestUrl) -> bool {
-        self.live_within(url, 16)
-    }
-
-    pub(crate) fn live_within(&self, url: &concord_common::TestUrl, depth: u32) -> bool {
-        if depth == 0 {
-            return false;
+        // Iterative with a visited set: nesting depth is the profile's, and
+        // a depth cap would call a live member dead past it.
+        let mut stack = vec![self.clone()];
+        let mut seen = HashSet::new();
+        while let Some(node) = stack.pop() {
+            match node {
+                Node::Leaf(_) => {
+                    if node.is_direct_like() || node.health().alive_for(url) {
+                        return true;
+                    }
+                }
+                Node::Group(group) => {
+                    if !seen.insert(Arc::as_ptr(&group) as usize) {
+                        continue;
+                    }
+                    let members = group.members();
+                    match members.emptiness() {
+                        crate::group::Emptiness::Fallback => {
+                            if group.explicit_empty_fallback().is_some() {
+                                return true;
+                            }
+                        }
+                        crate::group::Emptiness::Quarantined => {}
+                        crate::group::Emptiness::NotEmpty => {
+                            stack.extend(members.nodes().iter().cloned());
+                        }
+                    }
+                }
+            }
         }
-        match self {
-            Node::Leaf(_) => self.is_direct_like() || self.health().alive_for(url),
-            Node::Group(group) => group.has_live(url, depth - 1),
-        }
+        false
     }
 
     pub fn same(&self, other: &Node) -> bool {

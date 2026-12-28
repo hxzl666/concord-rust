@@ -80,6 +80,28 @@ impl Group {
         host: Option<&str>,
         touch: Touch,
     ) -> Pick {
+        // Stamped after the pick, on the same members snapshot, so members
+        // dying mid-pick count and a provider landing after it does not.
+        // Every return path stamps, early ones included.
+        match self.pick_inner(members, flow, host, touch) {
+            Pick::Node(node, meta) => Pick::Node(
+                node,
+                PickMeta {
+                    all_dead_health_gated: self.all_dead_health_gated(members),
+                    ..meta
+                },
+            ),
+            rejected => rejected,
+        }
+    }
+
+    fn pick_inner(
+        self: &Arc<Self>,
+        members: &Arc<Members>,
+        flow: &FlowMeta,
+        host: Option<&str>,
+        touch: Touch,
+    ) -> Pick {
         if let Some(pick) = self.empty_pick(members) {
             return pick;
         }
@@ -200,18 +222,7 @@ impl Group {
                 shown: Arc::from(""),
             },
         };
-        // Stamped after the pick, on the same members snapshot, so members
-        // dying mid-pick count and a provider landing after it does not.
-        match pick {
-            Pick::Node(node, meta) => Pick::Node(
-                node,
-                PickMeta {
-                    all_dead_health_gated: self.all_dead_health_gated(members),
-                    ..meta
-                },
-            ),
-            rejected => rejected,
-        }
+        pick
     }
     /// `index` when that member is live, else the first live member's index,
     /// else `None`. Cached by health epoch and members id: a member dying

@@ -270,21 +270,6 @@ impl Group {
             .then_some(&self.parts.empty_fallback)
     }
 
-    /// Whether any member can carry traffic at `url`, recursing into nested
-    /// groups. An emptied group counts only when its `empty-fallback` was
-    /// written in the profile.
-    pub(crate) fn has_live(&self, url: &TestUrl, depth: u32) -> bool {
-        let members = self.members();
-        match members.emptiness() {
-            Emptiness::Fallback => self.parts.explicit_fallback,
-            Emptiness::Quarantined => false,
-            Emptiness::NotEmpty => members
-                .nodes()
-                .iter()
-                .any(|node| node.live_within(url, depth)),
-        }
-    }
-
     pub(crate) fn smart(&self) -> Option<&Owner> {
         self.smart.as_ref()
     }

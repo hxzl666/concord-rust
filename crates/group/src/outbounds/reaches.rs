@@ -9,51 +9,56 @@ impl Outbounds {
     /// (members, quarantined members and an explicit `empty-fallback`), or a
     /// leaf whose `dialer-proxy` leads to it, however deeply nested.
     pub fn reaches(&self, name: &str, wanted: &str) -> bool {
-        fn within(
-            outbounds: &Outbounds,
-            node: &Node,
-            wanted: &str,
-            seen: &mut HashSet<(bool, usize)>,
-        ) -> bool {
+        if name == wanted {
+            return true;
+        }
+        let Some(start) = self.node(name) else {
+            return false;
+        };
+        // Iterative: nesting depth is the profile's, and a barred refusal
+        // must not overflow the stack on a deeply nested one.
+        let mut stack = vec![start];
+        let mut seen = HashSet::new();
+        while let Some(node) = stack.pop() {
             if node.name().as_ref() == wanted {
                 return true;
             }
             // By identity, not name: two providers may carry one name, and
             // only one of them may dial through `wanted`.
-            let identity = match node {
+            let identity = match &node {
                 Node::Leaf(leaf) => (false, Arc::as_ptr(leaf) as usize),
                 Node::Group(group) => (true, Arc::as_ptr(group) as usize),
             };
             if !seen.insert(identity) {
-                return false;
+                continue;
             }
             match node {
-                Node::Leaf(leaf) => leaf.dialer().is_some_and(|dialer| {
-                    dialer.as_ref() == wanted
-                        || outbounds
-                            .node(dialer)
-                            .is_some_and(|next| within(outbounds, &next, wanted, seen))
-                }),
+                Node::Leaf(leaf) => {
+                    if let Some(dialer) = leaf.dialer() {
+                        if dialer.as_ref() == wanted {
+                            return true;
+                        }
+                        if let Some(next) = self.node(dialer) {
+                            stack.push(next);
+                        }
+                    }
+                }
                 Node::Group(group) => {
                     let members = group.members();
-                    members
-                        .nodes()
+                    if members
+                        .ghosts()
                         .iter()
-                        .any(|member| within(outbounds, member, wanted, seen))
-                        || members
-                            .ghosts()
-                            .iter()
-                            .any(|ghost| ghost.name.as_ref() == wanted)
-                        || group.explicit_empty_fallback().is_some_and(|fallback| {
-                            within(outbounds, &Node::Leaf(fallback.clone()), wanted, seen)
-                        })
+                        .any(|ghost| ghost.name.as_ref() == wanted)
+                    {
+                        return true;
+                    }
+                    stack.extend(members.nodes().iter().cloned());
+                    if let Some(fallback) = group.explicit_empty_fallback() {
+                        stack.push(Node::Leaf(fallback.clone()));
+                    }
                 }
             }
         }
-        if name == wanted {
-            return true;
-        }
-        self.node(name)
-            .is_some_and(|node| within(self, &node, wanted, &mut HashSet::new()))
+        false
     }
 }

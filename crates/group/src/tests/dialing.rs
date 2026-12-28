@@ -511,6 +511,8 @@ async fn a_deeply_nested_plain_select_chain_still_refuses_a_direct_exit() {
         "  - {{name: outer, type: fallback, proxies: [g69], url: '{TEST_URL}'}}\n"
     ));
     let rig = Rig::new(&yaml);
+    // Untested counts as alive, however deep the nesting.
+    assert_eq!(rig.leaf("outer"), "a");
     rig.book.get("a").fail.store(true, Ordering::SeqCst);
     rig.test("a").await;
     assert_eq!(rig.leaf("outer"), "<rejected>");
