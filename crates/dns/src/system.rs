@@ -223,24 +223,26 @@ impl DhcpServers {
         {
             return fresh.servers.clone();
         }
-        let mut servers: Vec<SocketAddr> = self
-            .system
-            .filter_blacklisted(self.platform.dhcp_dns(&self.interface))
-            .into_iter()
-            .filter(|addr| !unmap(addr.ip()).is_unspecified())
-            .collect();
+        // Host-handed servers are an explicit choice and win over whatever the
+        // platform reports for the interface.
+        let mut servers: Vec<SocketAddr> = match self.system.handed_over() {
+            Some(servers) => servers,
+            None => self
+                .system
+                .filter_blacklisted(self.platform.dhcp_dns(&self.interface))
+                .into_iter()
+                .filter(|addr| !unmap(addr.ip()).is_unspecified())
+                .collect(),
+        };
         if servers.is_empty() {
-            // Host-handed servers are an explicit choice; the platform's own list may be a
-            // loopback or unspecified stub (dnsmasq/systemd-resolved) pointing back at this core.
-            servers = match self.system.handed_over() {
-                Some(servers) => servers,
-                None => self
-                    .system
-                    .servers()
-                    .into_iter()
-                    .filter(|addr| is_usable_dhcp_ip(addr.ip()))
-                    .collect(),
-            };
+            // The platform's own list may be a loopback or unspecified stub
+            // (dnsmasq/systemd-resolved) pointing back at this core.
+            servers = self
+                .system
+                .servers()
+                .into_iter()
+                .filter(|addr| is_usable_dhcp_ip(addr.ip()))
+                .collect();
         }
         if !servers.is_empty() {
             *cached = Some(Refreshed {
