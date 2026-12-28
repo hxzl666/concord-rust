@@ -202,7 +202,10 @@ impl Fetcher for FetchAs<'_> {
                 let stream = self
                     .fetcher
                     .tunnel
-                    .dial_inner(&hop.target.address(), request.via_proxy.as_deref())
+                    .dial_inner(
+                        &hop.target.address(),
+                        Some(request.via_proxy.as_deref().unwrap_or("DIRECT")),
+                    )
                     .await
                     .map_err(dial_error)?;
                 let mut connection =
