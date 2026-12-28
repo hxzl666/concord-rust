@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{ChangeOrigin, LogLevel, Network, RouteStamp, StateChangeKind, WatchOptions};
 
+fn is_zero(value: &u8) -> bool {
+    *value == 0
+}
+
 dto! {
     #[derive(Default)]
     pub struct TrafficWatchParams {
@@ -133,7 +137,7 @@ dto! {
         pub special_rules: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub special_proxy: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_zero")]
         pub dscp: u8,
         #[serde(default)]
         pub mitm: bool,

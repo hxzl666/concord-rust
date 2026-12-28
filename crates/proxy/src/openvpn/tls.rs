@@ -356,7 +356,11 @@ fn pss_algorithm(params: Option<&[u8]>) -> Result<&'static dyn VerificationAlgor
                 }
             }
             0xa2 => {
-                if inner_tag != 0x02 || body.is_empty() || body.len() > 4 || body[0] & 0x80 != 0 {
+                if inner_tag != 0x02
+                    || body.is_empty()
+                    || body.len() > 4
+                    || body.first().is_some_and(|byte| byte & 0x80 != 0)
+                {
                     return Err(bad("bad RSA-PSS parameters"));
                 }
                 salt = Some(

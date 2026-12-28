@@ -282,7 +282,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `geo-update-interval` `<= 0` / exceeding `u32::MAX`) is refused with `400` and nothing in it is applied (RPC
   `config.patch` rejects invalid `geo-update-interval` with `invalid_params`). When a host owns the core, a `tun`
   object still refuses the whole patch. If a live `tun` change fails to start or recreate the device, Concord rolls
-  back the patched TUN parameters and sets `tun.enable` to `false`. `geox-url.geoip` is ignored with a warning
+  back the patched TUN parameters and sets `tun.enable` to `false`. `geox-url.geo-ip`/`geoip` is ignored with a warning
   without overwriting `mmdb` (`GeoIP.dat` is not read); `geox-url.geo-site` is accepted as `geosite`.
 - `PUT /configs` reads a `path` only inside the home directory; `SAFE_PATHS` is not read for `PUT /configs`
   (unlike read-only providers, certificates and `external-ui`). The profile, given by `path` or `payload` or, with
@@ -301,9 +301,8 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `?offset=&limit=` like mihomo (absolute `index`, `limit <= 0` means all remaining); unparsable values are treated
   as absent, as mihomo's `Atoi` is ignored.
 - `GET /configs` carries the display switches mihomo has (`etag-support: true`, `geodata-mode: false`,
-  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geoip`, `mmdb`, `asn` and
-  `geosite`, and a `tun` object with `stack: "gvisor"`, `mtu` always present (mihomo's display default `9000` when
-  unset), `auto-redirect: false` and `strict-route`; a `PATCH /configs` ignores any `tun.stack`. The `tun` object
+  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geo-ip`, `mmdb`, `asn` and
+  `geo-site`, and a `tun` object with `stack: "gvisor"` (`mtu` and `strict-route` appear only when set, as mihomo's `omitempty` writes them); a `PATCH /configs` ignores any `tun.stack`. The `tun` object
   otherwise carries `enable`, `device`, `dns-hijack`, `auto-route` and `auto-detect-interface` (omitting mihomo's
   default TUN addresses, `recvmsgx` and `processors-per-channel`). Other settings Concord does not have keep
   mihomo's zero values.

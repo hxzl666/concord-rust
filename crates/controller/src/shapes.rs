@@ -495,11 +495,6 @@ pub fn configs(state: &GeneralState) -> Value {
             json!(values)
         }
     };
-    let mtu = if state.tun.mtu == 0 {
-        9000
-    } else {
-        state.tun.mtu
-    };
     let general = json!({
         "port": state.port,
         "socks-port": state.socks_port,
@@ -513,9 +508,6 @@ pub fn configs(state: &GeneralState) -> Value {
             "dns-hijack": null_if_empty(&state.tun.dns_hijack),
             "auto-route": state.tun.auto_route,
             "auto-detect-interface": state.tun.auto_detect_interface,
-            "mtu": mtu,
-            "auto-redirect": false,
-            "strict-route": state.tun.strict_route,
             "dns-mode": "",
             "file-descriptor": 0,
         },
@@ -544,10 +536,10 @@ pub fn configs(state: &GeneralState) -> Value {
         "interface-name": state.interface_name,
         "routing-mark": state.routing_mark,
         "geox-url": {
-            "geoip": geo("mmdb"),
+            "geo-ip": geo("mmdb"),
             "mmdb": geo("mmdb"),
             "asn": geo("asn"),
-            "geosite": geo("geosite"),
+            "geo-site": geo("geosite"),
         },
         "geo-auto-update": state.geo_auto_update,
         "geo-update-interval": state.geo_update_interval,
@@ -563,6 +555,15 @@ pub fn configs(state: &GeneralState) -> Value {
         "geodata-loader": "memconservative",
         "geosite-matcher": "succinct",
     });
+    // mihomo tags these `omitempty`: absent at the zero value, present when set.
+    if let Some(tun) = general.get_mut("tun").and_then(Value::as_object_mut) {
+        if state.tun.mtu != 0 {
+            tun.insert("mtu".into(), json!(state.tun.mtu));
+        }
+        if state.tun.strict_route {
+            tun.insert("strict-route".into(), json!(true));
+        }
+    }
     general
 }
 
@@ -1226,13 +1227,21 @@ pub(crate) mod tests {
         assert_eq!(body["geodata-mode"], false);
         assert_eq!(body["geodata-loader"], "memconservative");
         assert_eq!(body["geosite-matcher"], "succinct");
-        assert_eq!(body["geox-url"]["geosite"], "https://x/geosite");
-        assert_eq!(body["geox-url"]["geoip"], "https://x/mmdb");
-        assert_eq!(body["geox-url"]["geo-site"], Value::Null);
+        assert_eq!(body["geox-url"]["geo-site"], "https://x/geosite");
+        assert!(body["geox-url"].get("geosite").is_none());
+        assert!(body["geox-url"].get("geoip").is_none());
+        assert_eq!(body["geox-url"]["geo-ip"], "https://x/mmdb");
         assert_eq!(body["tun"]["stack"], "gvisor");
-        assert_eq!(body["tun"]["mtu"], 9000);
-        assert_eq!(body["tun"]["auto-redirect"], false);
-        assert_eq!(body["tun"]["strict-route"], false);
+        assert!(body["tun"].get("mtu").is_none());
+        assert!(body["tun"].get("auto-redirect").is_none());
+        assert!(body["tun"].get("strict-route").is_none());
+        let mut tuned = state.clone();
+        tuned.tun.mtu = 1500;
+        tuned.tun.strict_route = true;
+        let body = configs(&tuned);
+        assert_eq!(body["tun"]["mtu"], 1500);
+        assert_eq!(body["tun"]["strict-route"], true);
+        assert!(body["tun"].get("auto-redirect").is_none());
         assert_eq!(body["tun"]["dns-hijack"], Value::Null);
         assert_eq!(body["authentication"], Value::Null);
         assert_eq!(body["skip-auth-prefixes"], Value::Null);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+### Controller Shape Fixes
+
+- `GET /configs` now uses mihomo's `geox-url` keys (`geo-ip`/`mmdb`/`asn`/`geo-site`) and omits zero-value
+  `tun.mtu`/`tun.strict-route` plus unimplemented `tun.auto-redirect`, matching mihomo's display shape.
+- Sparse connection records omit `dscp` when it is zero; non-zero values still serialize.
+
 ## 0.2.0
 
 ### OpenClash Compatibility & Fixes

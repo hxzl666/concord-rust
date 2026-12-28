@@ -241,10 +241,10 @@ fn read_geox_url<'de, M: MapAccess<'de>>(
                     "geosite" | "geo-site" => {
                         Some(("geosite".to_string(), value.unwrap_or_default()))
                     }
-                    "geoip" => {
+                    "geoip" | "geo-ip" => {
                         if value.as_deref().is_some_and(|link| !link.is_empty()) {
                             tracing::warn!(
-                                "PATCH /configs: ignoring geox-url.geoip; GeoIP.dat is not read, use geox-url.mmdb"
+                                "PATCH /configs: ignoring geox-url.geo-ip; GeoIP.dat is not read, use geox-url.mmdb"
                             );
                         }
                         None
