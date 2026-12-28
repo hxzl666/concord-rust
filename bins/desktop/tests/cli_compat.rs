@@ -328,10 +328,10 @@ fn v6_version_help_and_unsupported_transports_in_run_mode() {
     assert!(out.status.success());
     let ver = String::from_utf8_lossy(&out.stdout);
     assert!(
-        ver.starts_with("Mihomo Meta v1.19.0-concord-0.2.0 "),
+        ver.starts_with("Mihomo Meta v1.19.0-concord-0.2.1 "),
         "{ver}"
     );
-    assert_eq!(ver.split_whitespace().nth(2), Some("v1.19.0-concord-0.2.0"));
+    assert_eq!(ver.split_whitespace().nth(2), Some("v1.19.0-concord-0.2.1"));
 
     let out = clean_cmd()
         .env("CONCORD_FAKE_VERSION", "v1.20.0-test")
