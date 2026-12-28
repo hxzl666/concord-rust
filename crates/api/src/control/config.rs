@@ -110,7 +110,7 @@ impl Control {
                         .await
                         .map_err(|failure| ApiError::internal(failure.to_string()))?,
                 ),
-                Some(ProfileOrigin::Inline(bytes)) => ProfileSource::Text(bytes),
+                Some(ProfileOrigin::Inline(bytes)) => ProfileSource::Inline(bytes),
                 None => ProfileSource::Started,
             },
         };

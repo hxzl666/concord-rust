@@ -96,6 +96,8 @@ pub enum ProfileSource {
     /// A whole profile that replaces the working one once installed. One that is empty or does
     /// not load changes nothing.
     Text(Vec<u8>),
+    /// As `Text`, but held by the host: never written to the working profile.
+    Inline(Vec<u8>),
     /// As `Text`, from [`Engine::read_profile_file`] or [`Engine::read_started_file`].
     File(ProfileFile),
     /// A profile file read in place without overwriting `<home>/config.yaml`.
@@ -425,6 +427,13 @@ impl Engine {
                 apply::Source::Replacement {
                     bytes,
                     persist: true,
+                },
+                None,
+            ),
+            ProfileSource::Inline(bytes) => (
+                apply::Source::Replacement {
+                    bytes,
+                    persist: false,
                 },
                 None,
             ),
