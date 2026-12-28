@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use concord_api::Control;
+use concord_common::Tasks;
 use concord_common::budget::BudgetExceeded;
-use concord_platform::HomeEntry;
+use concord_platform::{HomeDir, HomeEntry};
 use http::header::{self, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
@@ -35,6 +36,7 @@ fn build_ui_dir_location(segments: &[String], query: Option<&str>) -> String {
 }
 
 pub(crate) async fn serve(
+    sessions: &Tasks,
     control: &Control,
     external_ui: &str,
     external_ui_name: &str,
@@ -91,124 +93,156 @@ pub(crate) async fn serve(
     let req_query = request.uri().query().map(str::to_string);
     let is_head = *method == Method::HEAD;
 
-    let outcome = tokio::task::spawn_blocking(move || {
-        let confined_base = home.confine_read(&ui_base).map_err(|_| UiError::NotFound)?;
+    let outcome = sessions
+        .spawn_blocking(move || {
+            load_ui_file(
+                home,
+                ui_base,
+                ui_name_owned,
+                rest_owned,
+                req_has_trailing_slash,
+                req_query,
+                is_head,
+            )
+        })
+        .await;
+    outcome_response(outcome)
+}
 
-        // Reject home root itself (even if home is listed in SAFE_PATHS).
-        let is_home_root = confined_base
-            .strip_prefix(home.root())
-            .is_ok_and(|rel| rel.as_os_str().is_empty())
-            || std::fs::canonicalize(home.root())
-                .ok()
-                .and_then(|canon| {
-                    confined_base
-                        .strip_prefix(&canon)
-                        .ok()
-                        .map(|rel| rel.as_os_str().is_empty())
-                })
-                .unwrap_or(false);
-        if is_home_root {
-            return Err(UiError::NotFound);
+fn load_ui_file(
+    home: std::sync::Arc<HomeDir>,
+    ui_base: PathBuf,
+    ui_name_owned: String,
+    rest_owned: Vec<String>,
+    req_has_trailing_slash: bool,
+    req_query: Option<String>,
+    is_head: bool,
+) -> Result<UiOutcome, UiError> {
+    let confined_base = home.confine_read(&ui_base).map_err(|_| UiError::NotFound)?;
+
+    // Reject home root itself (even if home is listed in SAFE_PATHS).
+    let is_home_root = confined_base
+        .strip_prefix(home.root())
+        .is_ok_and(|rel| rel.as_os_str().is_empty())
+        || std::fs::canonicalize(home.root())
+            .ok()
+            .and_then(|canon| {
+                confined_base
+                    .strip_prefix(&canon)
+                    .ok()
+                    .map(|rel| rel.as_os_str().is_empty())
+            })
+            .unwrap_or(false);
+    if is_home_root {
+        return Err(UiError::NotFound);
+    }
+
+    // Reject filesystem root (/ or drive root) even if listed in SAFE_PATHS.
+    if confined_base.parent().is_none() {
+        return Err(UiError::NotFound);
+    }
+
+    // Verify ui_base is a readable non-symlink directory.
+    match home.open_read_entry_safe(&ui_base) {
+        Ok(HomeEntry::Dir(_)) => {}
+        _ => return Err(UiError::NotFound),
+    }
+
+    let mut target = ui_base;
+    let (file, meta) = if rest_owned.is_empty() {
+        if !ui_name_owned.is_empty()
+            && matches!(
+                home.open_read_entry_safe(target.join(&ui_name_owned)),
+                Ok(HomeEntry::Dir(_))
+            )
+        {
+            let location =
+                build_ui_dir_location(std::slice::from_ref(&ui_name_owned), req_query.as_deref());
+            return Ok(UiOutcome::Redirect {
+                status: StatusCode::FOUND,
+                location,
+            });
         }
 
-        // Reject filesystem root (/ or drive root) even if listed in SAFE_PATHS.
-        if confined_base.parent().is_none() {
-            return Err(UiError::NotFound);
+        target.push("index.html");
+        match home.open_read_entry_safe(&target) {
+            Ok(HomeEntry::File { file, meta }) => (file, meta),
+            Ok(HomeEntry::Dir(_)) => return Err(UiError::NotFound),
+            Err(err) => return Err(classify_io_error(&err)),
         }
-
-        // Verify ui_base is a readable non-symlink directory.
-        match home.open_read_entry_safe(&ui_base) {
-            Ok(HomeEntry::Dir(_)) => {}
-            _ => return Err(UiError::NotFound),
+    } else {
+        for seg in &rest_owned {
+            target.push(seg);
         }
-
-        let mut target = ui_base;
-        let (file, meta) = if rest_owned.is_empty() {
-            if !ui_name_owned.is_empty()
-                && matches!(
-                    home.open_read_entry_safe(target.join(&ui_name_owned)),
-                    Ok(HomeEntry::Dir(_))
-                )
-            {
-                let location = build_ui_dir_location(
-                    std::slice::from_ref(&ui_name_owned),
-                    req_query.as_deref(),
-                );
-                return Ok(UiOutcome::Redirect {
-                    status: StatusCode::FOUND,
-                    location,
-                });
-            }
-
-            target.push("index.html");
-            match home.open_read_entry_safe(&target) {
-                Ok(HomeEntry::File { file, meta }) => (file, meta),
-                Ok(HomeEntry::Dir(_)) => return Err(UiError::NotFound),
-                Err(err) => return Err(classify_io_error(&err)),
-            }
-        } else {
-            for seg in &rest_owned {
-                target.push(seg);
-            }
-            if is_denied_ui_file(&target) {
-                return Err(UiError::Forbidden);
-            }
-
-            match home.open_read_entry_safe(&target) {
-                Ok(HomeEntry::Dir(_)) => {
-                    if !req_has_trailing_slash {
-                        let location = build_ui_dir_location(&rest_owned, req_query.as_deref());
-                        return Ok(UiOutcome::Redirect {
-                            status: StatusCode::MOVED_PERMANENTLY,
-                            location,
-                        });
-                    }
-                    target.push("index.html");
-                    match home.open_read_entry_safe(&target) {
-                        Ok(HomeEntry::File { file, meta }) => (file, meta),
-                        Ok(HomeEntry::Dir(_)) => return Err(UiError::NotFound),
-                        Err(err) => return Err(classify_io_error(&err)),
-                    }
-                }
-                Ok(HomeEntry::File { file, meta }) => (file, meta),
-                Err(err) => return Err(classify_io_error(&err)),
-            }
-        };
-
         if is_denied_ui_file(&target) {
             return Err(UiError::Forbidden);
         }
 
-        let content_type = content_type_for(&target);
-        let file_len = meta.len();
-        if file_len > MAX_UI_FILE_BYTES {
-            return Err(UiError::PayloadTooLarge);
+        match home.open_read_entry_safe(&target) {
+            Ok(HomeEntry::Dir(_)) => {
+                if !req_has_trailing_slash {
+                    let location = build_ui_dir_location(&rest_owned, req_query.as_deref());
+                    return Ok(UiOutcome::Redirect {
+                        status: StatusCode::MOVED_PERMANENTLY,
+                        location,
+                    });
+                }
+                target.push("index.html");
+                match home.open_read_entry_safe(&target) {
+                    Ok(HomeEntry::File { file, meta }) => (file, meta),
+                    Ok(HomeEntry::Dir(_)) => return Err(UiError::NotFound),
+                    Err(err) => return Err(classify_io_error(&err)),
+                }
+            }
+            Ok(HomeEntry::File { file, meta }) => (file, meta),
+            Err(err) => return Err(classify_io_error(&err)),
         }
+    };
 
-        if is_head {
-            return Ok(UiOutcome::File {
-                bytes: Bytes::new(),
-                len: file_len,
-                content_type,
-            });
-        }
+    if is_denied_ui_file(&target) {
+        return Err(UiError::Forbidden);
+    }
 
-        let mut buf = Vec::with_capacity(file_len as usize);
-        file.take(MAX_UI_FILE_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|err| classify_io_error(&err))?;
-        if buf.len() as u64 > MAX_UI_FILE_BYTES {
-            return Err(UiError::PayloadTooLarge);
-        }
-        let len = buf.len() as u64;
-        Ok(UiOutcome::File {
-            bytes: Bytes::from(buf),
-            len,
+    let content_type = content_type_for(&target);
+    let file_len = meta.len();
+    if file_len > MAX_UI_FILE_BYTES {
+        return Err(UiError::PayloadTooLarge);
+    }
+
+    if is_head {
+        return Ok(UiOutcome::File {
+            bytes: Bytes::new(),
+            len: file_len,
             content_type,
-        })
-    })
-    .await;
+        });
+    }
 
+    read_ui_file(file, file_len, content_type)
+}
+
+fn read_ui_file(
+    file: std::fs::File,
+    file_len: u64,
+    content_type: &'static str,
+) -> Result<UiOutcome, UiError> {
+    let mut buf = Vec::with_capacity(file_len as usize);
+    file.take(MAX_UI_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|err| classify_io_error(&err))?;
+    if buf.len() as u64 > MAX_UI_FILE_BYTES {
+        return Err(UiError::PayloadTooLarge);
+    }
+    let len = buf.len() as u64;
+    Ok(UiOutcome::File {
+        bytes: Bytes::from(buf),
+        len,
+        content_type,
+    })
+}
+
+fn outcome_response(
+    outcome: Result<Result<UiOutcome, UiError>, tokio::task::JoinError>,
+) -> Response<Body> {
     match outcome {
         Ok(Ok(UiOutcome::Redirect { status, location })) => {
             let mut response = empty(status);

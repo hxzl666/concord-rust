@@ -83,6 +83,7 @@ impl Routes {
             (&Method::GET, ["dns", "query"]) => self.dns_query(&request).await,
             (&Method::GET | &Method::HEAD, ["ui", rest @ ..]) => {
                 crate::ui::serve(
+                    &self.sessions,
                     &self.control,
                     &self.external_ui,
                     &self.external_ui_name,
