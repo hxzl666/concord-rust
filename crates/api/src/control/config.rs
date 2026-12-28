@@ -362,7 +362,7 @@ impl Control {
                 ticket,
                 origin,
                 request,
-                Some(self.on_committed(ticket, host, false)),
+                Some(self.on_committed(ticket, host, false, None)),
             )
             .await
             .map_err(core_error)?;
