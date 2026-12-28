@@ -46,6 +46,8 @@
       "external-controller",
       "secret",
       "external-controller-cors",
+      "external-ui",
+      "external-ui-name",
       "bind-address",
       "lan-allowed-ips",
       "lan-disallowed-ips",
@@ -68,9 +70,7 @@
       "external-controller-unix",
       "external-controller-tls",
       "external-controller-routing-mark",
-      "external-ui",
       "external-ui-url",
-      "external-ui-name",
       "external-doh-server",
       "global-client-fingerprint",
       "lgbm-auto-update",
@@ -191,8 +191,8 @@
       ],
       "fallback": null,
       "fallback-filter": {
-        "geoip": false,
-        "geoip-code": "",
+        "geoip": true,
+        "geoip-code": "CN",
         "ipcidr": [],
         "domain": null,
         "geosite": []
@@ -206,6 +206,8 @@
       "fake-ip-filter": [
         "dns.msftncsi.com",
         "www.msftncsi.com",
+        "dns.msftnsci.com",
+        "www.msftnsci.com",
         "www.msftconnecttest.com"
       ],
       "fake-ip-filter-mode": "blacklist",
@@ -253,8 +255,8 @@
     "t2": [],
     "inert": [],
     "defaults": {
-      "geoip": false,
-      "geoip-code": "",
+      "geoip": true,
+      "geoip-code": "CN",
       "ipcidr": [],
       "domain": null,
       "geosite": []

@@ -2387,6 +2387,99 @@
           },
           "default": {}
         },
+        "globalUa": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routingMark": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "keepAliveIdle": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "keepAliveInterval": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "disableKeepAlive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "interfaceName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sniffing": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "socksPort": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "redirPort": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "tproxyPort": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "skipAuthPrefixes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "options": {
           "anyOf": [
             {
@@ -2404,7 +2497,10 @@
       "type": "object",
       "properties": {
         "enable": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "device": {
           "type": [
@@ -2417,11 +2513,37 @@
             "boolean",
             "null"
           ]
+        },
+        "autoDetectInterface": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "dnsHijack": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "mtu": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "strictRoute": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
-      },
-      "required": [
-        "enable"
-      ]
+      }
     },
     "FindProcessMode": {
       "type": "string",
@@ -2666,6 +2788,9 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "strictRoute": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2674,7 +2799,8 @@
         "autoRoute",
         "autoDetectInterface",
         "dnsHijack",
-        "mtu"
+        "mtu",
+        "strictRoute"
       ]
     },
     "ConfigValidateParams": {
@@ -4218,6 +4344,12 @@
             "string",
             "null"
           ]
+        },
+        "dscp": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
         },
         "mitm": {
           "type": "boolean",
