@@ -173,6 +173,7 @@ dto! {
         pub warnings: Vec<Warning>,
     }
 
+    #[derive(Default)]
     pub struct TunPatch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub enable: Option<bool>,
@@ -185,9 +186,31 @@ dto! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub dns_hijack: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub route_address: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub route_exclude_address: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub mtu: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub strict_route: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub congestion_controller: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub udp_timeout: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub disable_icmp_forwarding: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub include_interface: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub exclude_interface: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub include_uid: Option<Vec<u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub exclude_uid: Option<Vec<u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub exclude_src_port: Option<Vec<u16>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub exclude_dst_port: Option<Vec<u16>>,
     }
 
     /// Which browser origins may call the external controller. An absent field takes mihomo's

@@ -13,14 +13,26 @@ use crate::LifeTicket;
 use crate::apply::Applied;
 use crate::error::Failure;
 
+#[derive(Default)]
 pub struct TunPatch {
     pub enable: Option<bool>,
     pub device: Option<String>,
     pub auto_route: Option<bool>,
     pub auto_detect_interface: Option<bool>,
     pub dns_hijack: Option<Vec<String>>,
+    pub route_address: Option<Vec<IpCidr>>,
+    pub route_exclude_address: Option<Vec<IpCidr>>,
     pub mtu: Option<u32>,
     pub strict_route: Option<bool>,
+    pub congestion_controller: Option<String>,
+    pub udp_timeout: Option<i64>,
+    pub disable_icmp_forwarding: Option<bool>,
+    pub include_interface: Option<Vec<String>>,
+    pub exclude_interface: Option<Vec<String>>,
+    pub include_uid: Option<Vec<u32>>,
+    pub exclude_uid: Option<Vec<u32>>,
+    pub exclude_src_port: Option<Vec<u16>>,
+    pub exclude_dst_port: Option<Vec<u16>>,
 }
 
 #[derive(Default)]
@@ -347,27 +359,7 @@ impl Engine {
         let tun_before = applied.tun.clone();
         let tun_patched = request.tun.is_some();
         if let Some(patch) = request.tun {
-            if let Some(enable) = patch.enable {
-                applied.tun.enable = enable;
-            }
-            if let Some(auto_route) = patch.auto_route {
-                applied.tun.auto_route = auto_route;
-            }
-            if let Some(auto_detect) = patch.auto_detect_interface {
-                applied.tun.auto_detect_interface = auto_detect;
-            }
-            if let Some(hijack) = patch.dns_hijack {
-                applied.tun.dns_hijack = hijack;
-            }
-            if let Some(mtu) = patch.mtu {
-                applied.tun.mtu = mtu;
-            }
-            if let Some(strict) = patch.strict_route {
-                applied.tun.strict_route = strict;
-            }
-            if let Some(device) = patch.device {
-                applied.tun.device = device;
-            }
+            apply_tun_patch(&mut applied.tun, patch);
         }
         self.patch_credentials(
             &mut applied.general,
@@ -458,6 +450,63 @@ impl Engine {
     /// Takes effect on the listeners at the next reconcile, which every apply and patch runs.
     pub fn set_host_credential(&self, line: &str) {
         *lock(&self.host_credential) = concord_inbound::parse_credential(line);
+    }
+}
+
+fn apply_tun_patch(tun: &mut concord_config::tun::TunConfig, patch: TunPatch) {
+    if let Some(enable) = patch.enable {
+        tun.enable = enable;
+    }
+    if let Some(device) = patch.device {
+        tun.device = device;
+    }
+    if let Some(auto_route) = patch.auto_route {
+        tun.auto_route = auto_route;
+    }
+    if let Some(auto_detect) = patch.auto_detect_interface {
+        tun.auto_detect_interface = auto_detect;
+    }
+    if let Some(hijack) = patch.dns_hijack {
+        tun.dns_hijack = hijack;
+    }
+    if let Some(routes) = patch.route_address {
+        tun.route_address = routes;
+    }
+    if let Some(excludes) = patch.route_exclude_address {
+        tun.route_exclude_address = excludes;
+    }
+    if let Some(mtu) = patch.mtu {
+        tun.mtu = mtu;
+    }
+    if let Some(strict) = patch.strict_route {
+        tun.strict_route = strict;
+    }
+    if let Some(cc) = patch.congestion_controller {
+        tun.congestion_controller = cc;
+    }
+    if let Some(timeout) = patch.udp_timeout {
+        tun.udp_timeout = timeout;
+    }
+    if let Some(disable) = patch.disable_icmp_forwarding {
+        tun.disable_icmp_forwarding = disable;
+    }
+    if let Some(ifaces) = patch.include_interface {
+        tun.include_interface = ifaces;
+    }
+    if let Some(ifaces) = patch.exclude_interface {
+        tun.exclude_interface = ifaces;
+    }
+    if let Some(uids) = patch.include_uid {
+        tun.include_uid = uids;
+    }
+    if let Some(uids) = patch.exclude_uid {
+        tun.exclude_uid = uids;
+    }
+    if let Some(ports) = patch.exclude_src_port {
+        tun.exclude_src_port = ports;
+    }
+    if let Some(ports) = patch.exclude_dst_port {
+        tun.exclude_dst_port = ports;
     }
 }
 

@@ -389,15 +389,31 @@ impl Control {
         };
         self.require_configured()?;
         let request = UpdateRequest {
-            tun: params.tun.map(|tun| EngineTunPatch {
-                enable: tun.enable,
-                device: tun.device,
-                auto_route: tun.auto_route,
-                auto_detect_interface: tun.auto_detect_interface,
-                dns_hijack: tun.dns_hijack,
-                mtu: tun.mtu,
-                strict_route: tun.strict_route,
-            }),
+            tun: params
+                .tun
+                .map(|tun| {
+                    Ok::<_, ApiError>(EngineTunPatch {
+                        enable: tun.enable,
+                        device: tun.device,
+                        auto_route: tun.auto_route,
+                        auto_detect_interface: tun.auto_detect_interface,
+                        dns_hijack: tun.dns_hijack,
+                        route_address: prefixes(tun.route_address)?,
+                        route_exclude_address: prefixes(tun.route_exclude_address)?,
+                        mtu: tun.mtu,
+                        strict_route: tun.strict_route,
+                        congestion_controller: tun.congestion_controller,
+                        udp_timeout: tun.udp_timeout,
+                        disable_icmp_forwarding: tun.disable_icmp_forwarding,
+                        include_interface: tun.include_interface,
+                        exclude_interface: tun.exclude_interface,
+                        include_uid: tun.include_uid,
+                        exclude_uid: tun.exclude_uid,
+                        exclude_src_port: tun.exclude_src_port,
+                        exclude_dst_port: tun.exclude_dst_port,
+                    })
+                })
+                .transpose()?,
             allow_lan: params.allow_lan,
             bind_address: params.bind_address,
             lan_allowed_ips: prefixes(params.lan_allowed_ips)?,

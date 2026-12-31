@@ -3330,3 +3330,48 @@ async fn put_configs_accepts_safe_paths_and_force_reloads_controller() {
     rig.stop.cancel();
     rig.served.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn patch_configs_tun_fields_round_trip_through_get_configs() {
+    let rig = Rig::with_profile(true, PROFILE).await;
+    let patch = rig
+        .call(
+            "PATCH",
+            "/configs",
+            Some(json!({
+                "tun": {
+                    "route-address": ["10.0.0.0/8"],
+                    "route-exclude-address": ["192.168.0.0/16"],
+                    "congestion-controller": "bbr",
+                    "udp-timeout": 45,
+                    "disable-icmp-forwarding": true,
+                    "include-interface": ["eth0"],
+                    "exclude-interface": ["docker0"],
+                    "include-uid": [1000],
+                    "exclude-uid": [0],
+                    "exclude-src-port": [5353],
+                    "exclude-dst-port": [123],
+                }
+            })),
+        )
+        .await;
+    assert_eq!(patch.status, 204, "{}", patch.body);
+
+    let got = rig.call("GET", "/configs", None).await;
+    assert_eq!(got.status, 200);
+    let tun = &got.json()["tun"];
+    assert_eq!(tun["route-address"], json!(["10.0.0.0/8"]));
+    assert_eq!(tun["route-exclude-address"], json!(["192.168.0.0/16"]));
+    assert_eq!(tun["congestion-controller"], "bbr");
+    assert_eq!(tun["udp-timeout"], 45);
+    assert_eq!(tun["disable-icmp-forwarding"], true);
+    assert_eq!(tun["include-interface"], json!(["eth0"]));
+    assert_eq!(tun["exclude-interface"], json!(["docker0"]));
+    assert_eq!(tun["include-uid"], json!([1000]));
+    assert_eq!(tun["exclude-uid"], json!([0]));
+    assert_eq!(tun["exclude-src-port"], json!([5353]));
+    assert_eq!(tun["exclude-dst-port"], json!([123]));
+
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}
