@@ -2568,6 +2568,20 @@ async fn v3_external_ui_unconfigured_and_symlinked_root_return_404() {
     }
 }
 
+fn yaml_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+fn yaml_path(path: &std::path::Path) -> String {
+    yaml_string(&path.to_string_lossy())
+}
+
+#[test]
+fn yaml_path_escapes_windows_backslashes() {
+    let quoted = yaml_path(std::path::Path::new(r"C:\Users\test\ui"));
+    assert_eq!(quoted, r#""C:\\Users\\test\\ui""#);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v3_external_ui_rejects_home_root_and_sensitive_files() {
     // 1. external-ui: "." resolves to home root -> must reject and never serve config.yaml
@@ -2590,8 +2604,7 @@ async fn v3_external_ui_rejects_home_root_and_sensitive_files() {
     assert!(!idx.body.contains("ROOT_INDEX"));
 
     // 2. Absolute path equal to home root -> must also reject
-    let home_str = rig._dir.path().display().to_string();
-    let abs_profile = format!("{PROFILE}external-ui: \"{home_str}\"\n");
+    let abs_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(rig._dir.path()));
     let reload = rig
         .call("PUT", "/configs", Some(json!({ "payload": abs_profile })))
         .await;
@@ -2739,8 +2752,8 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
 
     // 1. Absolute SAFE_PATHS UI + external-ui-name: metacubexd
     let profile = format!(
-        "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: metacubexd\n",
-        safe_ui.display()
+        "{PROFILE}external-ui: {}\nexternal-ui-name: metacubexd\n",
+        yaml_path(&safe_ui)
     );
     let rig = Rig::with_profile_and_safe_paths(true, &profile, &[safe_root.path()]).await;
 
@@ -2822,7 +2835,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     rig.served.await.unwrap();
 
     // 3. No external-ui-name: 404 when root index.html absent, 200 when present
-    let profile_no_name = format!("{PROFILE}external-ui: \"{}\"\n", safe_ui.display());
+    let profile_no_name = format!("{PROFILE}external-ui: {}\n", yaml_path(&safe_ui));
     let rig = Rig::with_profile_and_safe_paths(true, &profile_no_name, &[safe_root.path()]).await;
     let r_missing = raw(rig.port, "GET", "/ui/", &[], None).await;
     assert_eq!(r_missing.status, 404, "must not generate directory listing");
@@ -2836,8 +2849,8 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
 
     // 4. Missing external-ui-name subdir -> no redirect, falls back to root index.html (200) or 404
     let profile_missing_name = format!(
-        "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: missing\n",
-        safe_ui.display()
+        "{PROFILE}external-ui: {}\nexternal-ui-name: missing\n",
+        yaml_path(&safe_ui)
     );
     let rig =
         Rig::with_profile_and_safe_paths(true, &profile_missing_name, &[safe_root.path()]).await;
@@ -2856,7 +2869,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
         let sym_ui = safe_root.path().join("sym_ui");
         std::fs::write(outside.path().join("index.html"), "ESCAPED_SAFE_ROOT").unwrap();
         std::os::unix::fs::symlink(outside.path(), &sym_ui).unwrap();
-        let sym_profile = format!("{PROFILE}external-ui: \"{}\"\n", sym_ui.display());
+        let sym_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(&sym_ui));
         let rig = Rig::with_profile_and_safe_paths(true, &sym_profile, &[safe_root.path()]).await;
         let resp = raw(rig.port, "GET", "/ui/", &[], None).await;
         assert!(
@@ -2874,7 +2887,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     let other_ui = other_tmp.path().join("ui");
     std::fs::create_dir_all(&other_ui).unwrap();
     std::fs::write(other_ui.join("index.html"), "OUTSIDE_UI").unwrap();
-    let outside_profile = format!("{PROFILE}external-ui: \"{}\"\n", other_ui.display());
+    let outside_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(&other_ui));
     let rig = Rig::with_profile_and_safe_paths(true, &outside_profile, &[safe_root.path()]).await;
     let r_out = raw(rig.port, "GET", "/ui/", &[], None).await;
     assert_eq!(r_out.status, 404);
@@ -2886,7 +2899,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     std::fs::write(safe_ui.join(".env"), "SECRET=1").unwrap();
     std::fs::write(safe_ui.join("config.yaml"), "secret: 1").unwrap();
     std::fs::write(safe_ui.join("tls.key"), "KEY").unwrap();
-    let exact_safe_profile = format!("{PROFILE}external-ui: \"{}\"\n", safe_ui.display());
+    let exact_safe_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(&safe_ui));
     let rig = Rig::with_profile_and_safe_paths(true, &exact_safe_profile, &[&safe_ui]).await;
     let r_sub = raw(rig.port, "GET", "/ui/metacubexd/", &[], None).await;
     assert_eq!(r_sub.status, 200);
@@ -2936,9 +2949,9 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     // 10. Invalid external-ui-name (slash/traversal/dot/abs) -> 404 on /ui/ and /ui/metacubexd/
     for bad_name in ["a/b", "a\\b", "..", ".", "/abs"] {
         let bad_profile = format!(
-            "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: \"{}\"\n",
-            safe_ui.display(),
-            bad_name.replace('\\', "\\\\")
+            "{PROFILE}external-ui: {}\nexternal-ui-name: {}\n",
+            yaml_path(&safe_ui),
+            yaml_string(bad_name)
         );
         let rig = Rig::with_profile_and_safe_paths(true, &bad_profile, &[safe_root.path()]).await;
         assert_eq!(
@@ -2973,8 +2986,8 @@ async fn v5_external_ui_redirect_normalizes_path_no_protocol_relative() {
     std::fs::write(spaced_dir.join("index.html"), "<html>spaced</html>").unwrap();
 
     let profile = format!(
-        "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: metacubexd\n",
-        safe_ui.display()
+        "{PROFILE}external-ui: {}\nexternal-ui-name: metacubexd\n",
+        yaml_path(&safe_ui)
     );
     let rig = Rig::with_profile_and_safe_paths(true, &profile, &[safe_root.path()]).await;
 
