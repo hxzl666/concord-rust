@@ -722,7 +722,7 @@ mod tests {
             Ok(Dispatch::Cli(Action::Version(line))) => {
                 assert!(line.starts_with("Mihomo Meta v1.19.0-concord-"));
                 let field3 = line.split_whitespace().nth(2);
-                assert_eq!(field3, Some("v1.19.0-concord-0.2.1"));
+                assert_eq!(field3, Some("v1.19.0-concord-0.2.2"));
             }
             other => panic!("expected Version, got {other:?}"),
         }
