@@ -285,7 +285,7 @@ mod tests {
             pool.try_acquire(10).is_none(),
             "try_acquire must not cut ahead of a queued waiter"
         );
-        let mut small = Box::pin(pool.acquire(20));
+        let mut small = std::pin::pin!(pool.acquire(20));
         assert!(
             poll_once(small.as_mut()).is_pending(),
             "smaller waiter behind a queued head must wait in FIFO order"
@@ -303,9 +303,9 @@ mod tests {
         assert_eq!(pool.used(), 60);
 
         // 3. Releasing bytes wakes queued waiters in strict FIFO order.
-        let mut large2 = Box::pin(pool.acquire(80));
+        let mut large2 = std::pin::pin!(pool.acquire(80));
         assert!(poll_once(large2.as_mut()).is_pending());
-        let mut small2 = Box::pin(pool.acquire(20));
+        let mut small2 = std::pin::pin!(pool.acquire(20));
         assert!(poll_once(small2.as_mut()).is_pending());
         drop(p1);
         let p80 = match poll_once(large2.as_mut()) {
@@ -322,9 +322,9 @@ mod tests {
 
         // 4. Tightening limit holds queued waiters until used drops below new limit, then wakes
         //    in FIFO order; raising limit wakes queued waiters immediately.
-        let mut w50 = Box::pin(pool.acquire(50));
+        let mut w50 = std::pin::pin!(pool.acquire(50));
         assert!(poll_once(w50.as_mut()).is_pending());
-        let mut w10 = Box::pin(pool.acquire(10));
+        let mut w10 = std::pin::pin!(pool.acquire(10));
         assert!(poll_once(w10.as_mut()).is_pending());
         pool.set_limit(60);
         assert!(poll_once(w50.as_mut()).is_pending());
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(pool.used(), 60);
         drop(g10);
 
-        let mut w40 = Box::pin(pool.acquire(40));
+        let mut w40 = std::pin::pin!(pool.acquire(40));
         assert!(poll_once(w40.as_mut()).is_pending());
         pool.set_limit(100);
         let g40 = match poll_once(w40.as_mut()) {

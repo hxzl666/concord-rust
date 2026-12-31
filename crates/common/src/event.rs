@@ -160,9 +160,20 @@ pub struct TunView {
     pub auto_route: bool,
     pub auto_detect_interface: bool,
     pub dns_hijack: Vec<String>,
+    pub route_address: Vec<String>,
+    pub route_exclude_address: Vec<String>,
     pub mtu: u32,
     /// Whether DNS interception guards outside the TUN device are blocked, as mihomo's `strict-route`.
     pub strict_route: bool,
+    pub congestion_controller: String,
+    pub udp_timeout: i64,
+    pub disable_icmp_forwarding: bool,
+    pub include_interface: Vec<String>,
+    pub exclude_interface: Vec<String>,
+    pub include_uid: Vec<u32>,
+    pub exclude_uid: Vec<u32>,
+    pub exclude_src_port: Vec<u16>,
+    pub exclude_dst_port: Vec<u16>,
 }
 
 /// The general settings in force; `seq` is the last change they reflect.

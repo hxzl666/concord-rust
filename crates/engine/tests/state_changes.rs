@@ -388,10 +388,7 @@ fn patches() -> Vec<(&'static str, UpdateRequest)> {
                 enable: Some(false),
                 device: Some("utun-k".into()),
                 auto_route: Some(false),
-                auto_detect_interface: None,
-                dns_hijack: None,
-                mtu: None,
-                strict_route: None,
+                ..TunPatch::default()
             });
         }),
     ]

@@ -586,6 +586,8 @@ impl Routes {
                 "the host owns the profile; reload it there",
             );
         }
+        let force =
+            query(request.uri(), "force").is_some_and(|value| value.eq_ignore_ascii_case("true"));
         let Some(source): Option<Option<Object<ConfigSource>>> = read_json(request).await else {
             return bad_request();
         };
@@ -599,7 +601,7 @@ impl Routes {
         };
         match self
             .control
-            .reload_profile_as(Origin::Controller, reload)
+            .reload_profile_with_force(Origin::Controller, reload, force)
             .await
         {
             Ok(_) => empty(StatusCode::NO_CONTENT),

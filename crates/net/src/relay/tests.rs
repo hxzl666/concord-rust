@@ -154,7 +154,7 @@ async fn a_half_closed_connection_carries_the_open_direction_until_its_peer_clos
     let peer = async {
         let mut eof = Vec::new();
         b_far.read_to_end(&mut eof).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(3600)).await;
+        tokio::time::sleep(timeout::HALF_CLOSE_TIMEOUT - Duration::from_secs(1)).await;
         b_far.write_all(b"late").await.unwrap();
         b_far.shutdown().await.unwrap();
         let mut got = Vec::new();
@@ -1749,4 +1749,335 @@ async fn peeked_stream_reclassifies_within_one_half_poll_for_direct_and_tcp() {
     assert_eq!(counted.get(), expected.len() as u64);
     #[cfg(any(target_os = "linux", target_os = "android"))]
     assert!(matches!(half.bulk, Bulk::Pipe(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_half_closed_connection_times_out_when_the_open_peer_never_closes() {
+    let (a, mut a_far) = pair(1024);
+    let (b, mut b_far) = pair(1024);
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    a_far.write_all(b"req").await.unwrap();
+    a_far.shutdown().await.unwrap();
+
+    let peer = async {
+        let mut req = Vec::new();
+        b_far.read_to_end(&mut req).await.unwrap();
+        assert_eq!(req, b"req");
+        // Never shuts down b_far; wait until the relay closes a_far on timeout.
+        let mut buf = [0u8; 8];
+        assert_eq!(a_far.read(&mut buf).await.unwrap(), 0);
+    };
+    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+    let elapsed = started.elapsed();
+    let RelayEnd::Error(err) = outcome.end else {
+        panic!("expected half-close timeout, got {:?}", outcome.end);
+    };
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(outcome.first_finished, Some(Direction::Upload));
+    assert_eq!(outcome.upload, 3);
+    assert!(
+        elapsed >= timeout::HALF_CLOSE_TIMEOUT
+            && elapsed < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(1),
+        "timed out at {elapsed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_half_closed_download_times_out_when_client_never_closes() {
+    let (a, mut a_far) = pair(1024);
+    let (b, mut b_far) = pair(1024);
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    b_far.write_all(b"bye").await.unwrap();
+    b_far.shutdown().await.unwrap();
+
+    let peer = async {
+        let mut resp = Vec::new();
+        a_far.read_to_end(&mut resp).await.unwrap();
+        assert_eq!(resp, b"bye");
+        // Client never closes a_far; wait until relay closes b_far on timeout.
+        let mut buf = [0u8; 8];
+        assert_eq!(b_far.read(&mut buf).await.unwrap(), 0);
+    };
+    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+    let elapsed = started.elapsed();
+    let RelayEnd::Error(err) = outcome.end else {
+        panic!("expected half-close timeout, got {:?}", outcome.end);
+    };
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(outcome.first_finished, Some(Direction::Download));
+    assert_eq!(outcome.download, 3);
+    assert!(
+        elapsed >= timeout::HALF_CLOSE_TIMEOUT
+            && elapsed < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(1),
+        "timed out at {elapsed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_half_closed_connection_times_out_even_if_the_peer_keeps_trickling() {
+    let (a, mut a_far) = pair(1024);
+    let (b, mut b_far) = pair(1024);
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    a_far.shutdown().await.unwrap();
+
+    let peer = async {
+        let mut eof = Vec::new();
+        b_far.read_to_end(&mut eof).await.unwrap();
+        let mut seen = 0u64;
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if b_far.write_all(b"x").await.is_err() {
+                break;
+            }
+            let mut one = [0u8; 1];
+            match a_far.read(&mut one).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen += n as u64,
+            }
+        }
+        seen
+    };
+    let (outcome, seen) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+    let elapsed = started.elapsed();
+    let RelayEnd::Error(err) = outcome.end else {
+        panic!("expected half-close timeout, got {:?}", outcome.end);
+    };
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(outcome.first_finished, Some(Direction::Upload));
+    assert!(seen >= 5, "peer trickled {seen} bytes before deadline");
+    assert!(
+        elapsed >= timeout::HALF_CLOSE_TIMEOUT
+            && elapsed < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(6),
+        "timed out at {elapsed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_bidirectional_connection_times_out_after_idle_limit() {
+    let (a, mut a_far) = pair(1024);
+    let (b, mut b_far) = pair(1024);
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let outcome = relay(a, b, &meter, &cancel).await;
+    let elapsed = started.elapsed();
+    let RelayEnd::Error(err) = outcome.end else {
+        panic!("expected idle timeout, got {:?}", outcome.end);
+    };
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(outcome.first_finished, None);
+    assert_eq!((outcome.upload, outcome.download), (0, 0));
+    assert!(
+        elapsed >= timeout::IDLE_TIMEOUT
+            && elapsed < timeout::IDLE_TIMEOUT + Duration::from_secs(1),
+        "timed out at {elapsed:?}"
+    );
+    assert_eq!(a_far.read(&mut [0u8; 1]).await.unwrap(), 0);
+    assert_eq!(b_far.read(&mut [0u8; 1]).await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_lived_bidirectional_connection_with_periodic_traffic_is_not_killed() {
+    let (a, mut a_far) = pair(1024);
+    let (b, mut b_far) = pair(1024);
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let peer = async {
+        for round in 0..4u8 {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            let mut got = [0u8; 4];
+            if round % 2 == 0 {
+                a_far.write_all(b"ping").await.unwrap();
+                b_far.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"ping");
+            } else {
+                b_far.write_all(b"pong").await.unwrap();
+                a_far.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"pong");
+            }
+        }
+        a_far.shutdown().await.unwrap();
+        b_far.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        a_far.read_to_end(&mut rest).await.unwrap();
+        b_far.read_to_end(&mut rest).await.unwrap();
+    };
+    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+    assert!(matches!(outcome.end, RelayEnd::Eof), "{:?}", outcome.end);
+    assert_eq!((outcome.upload, outcome.download), (8, 8));
+    assert!(
+        started.elapsed() >= Duration::from_secs(2400),
+        "elapsed {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_timeout_resets_precisely_from_last_activity() {
+    let (a, mut a_far) = pair(1024);
+    let (b, mut b_far) = pair(1024);
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let peer = async {
+        tokio::time::sleep(Duration::from_secs(800)).await;
+        a_far.write_all(b"k").await.unwrap();
+        let mut one = [0u8; 1];
+        b_far.read_exact(&mut one).await.unwrap();
+        assert_eq!(&one, b"k");
+        // Still alive well past the original 900s mark, waiting until 800 + 900 = 1700s.
+        assert_eq!(a_far.read(&mut one).await.unwrap(), 0);
+        assert_eq!(b_far.read(&mut one).await.unwrap(), 0);
+    };
+    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+    let elapsed = started.elapsed();
+    let RelayEnd::Error(err) = outcome.end else {
+        panic!("expected idle timeout, got {:?}", outcome.end);
+    };
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(outcome.upload, 1);
+    let expected = Duration::from_secs(800) + timeout::IDLE_TIMEOUT;
+    assert!(
+        elapsed >= expected && elapsed < expected + Duration::from_secs(1),
+        "timed out at {elapsed:?}, expected ~{expected:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn half_close_churn_reclaims_all_abandoned_connections() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
+
+    for i in 0..48usize {
+        let live = Arc::clone(&live);
+        handles.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs((i % 12) as u64)).await;
+            let (a, mut a_far) = pair(512);
+            let (b, mut b_far) = pair(512);
+            let meter = Counters::default();
+            let cancel = CancellationToken::new();
+            live.fetch_add(1, Ordering::Relaxed);
+            let started = tokio::time::Instant::now();
+
+            match i % 3 {
+                // Client half-closes; server never sends EOF.
+                0 => {
+                    let peer = async {
+                        a_far.write_all(b"abandoned-up").await.unwrap();
+                        a_far.shutdown().await.unwrap();
+                        let mut got = Vec::new();
+                        b_far.read_to_end(&mut got).await.unwrap();
+                        assert_eq!(got, b"abandoned-up");
+                        let mut buf = [0u8; 4];
+                        assert_eq!(a_far.read(&mut buf).await.unwrap(), 0);
+                    };
+                    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+                    live.fetch_sub(1, Ordering::Relaxed);
+                    let RelayEnd::Error(err) = outcome.end else {
+                        panic!("case {i}: expected TimedOut, got {:?}", outcome.end);
+                    };
+                    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+                    assert_eq!(outcome.first_finished, Some(Direction::Upload));
+                    assert!(
+                        started.elapsed() < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(2)
+                    );
+                }
+                // Server half-closes; client never sends EOF.
+                1 => {
+                    let peer = async {
+                        b_far.write_all(b"abandoned-dn").await.unwrap();
+                        b_far.shutdown().await.unwrap();
+                        let mut got = Vec::new();
+                        a_far.read_to_end(&mut got).await.unwrap();
+                        assert_eq!(got, b"abandoned-dn");
+                        let mut buf = [0u8; 4];
+                        assert_eq!(b_far.read(&mut buf).await.unwrap(), 0);
+                    };
+                    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+                    live.fetch_sub(1, Ordering::Relaxed);
+                    let RelayEnd::Error(err) = outcome.end else {
+                        panic!("case {i}: expected TimedOut, got {:?}", outcome.end);
+                    };
+                    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+                    assert_eq!(outcome.first_finished, Some(Direction::Download));
+                    assert!(
+                        started.elapsed() < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(2)
+                    );
+                }
+                // Normal half-close that finishes draining well before the 30s deadline.
+                _ => {
+                    let peer = async {
+                        a_far.write_all(b"normal-req").await.unwrap();
+                        a_far.shutdown().await.unwrap();
+                        let mut got = Vec::new();
+                        b_far.read_to_end(&mut got).await.unwrap();
+                        assert_eq!(got, b"normal-req");
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        b_far.write_all(b"normal-res").await.unwrap();
+                        b_far.shutdown().await.unwrap();
+                        let mut res = Vec::new();
+                        a_far.read_to_end(&mut res).await.unwrap();
+                        assert_eq!(res, b"normal-res");
+                    };
+                    let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
+                    live.fetch_sub(1, Ordering::Relaxed);
+                    assert!(
+                        matches!(outcome.end, RelayEnd::Eof),
+                        "case {i}: {:?}",
+                        outcome.end
+                    );
+                    assert_eq!((outcome.upload, outcome.download), (10, 10));
+                }
+            }
+        }));
+    }
+
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    assert_eq!(live.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn an_idle_attached_connection_times_out_after_idle_limit() {
+    let (near, _far) = crate::test_support::loopback_pair().await;
+    tokio::time::pause();
+    let session = std::sync::Arc::<Session>::default();
+    let stack = Attaching {
+        outgoing: Vec::new(),
+        session: std::sync::Arc::clone(&session),
+        on_attach: Some(Box::new(|_socket| {})),
+    };
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let outcome = relay(Box::new(stack), Box::new(near), &meter, &cancel).await;
+    let elapsed = started.elapsed();
+    let RelayEnd::Error(err) = outcome.end else {
+        panic!("expected idle timeout, got {:?}", outcome.end);
+    };
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(session.dropped.load(Ordering::Acquire));
+    assert!(
+        elapsed >= timeout::IDLE_TIMEOUT
+            && elapsed <= timeout::IDLE_TIMEOUT + ATTACHED_REPORT + Duration::from_secs(1),
+        "timed out at {elapsed:?}"
+    );
 }

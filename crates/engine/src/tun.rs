@@ -327,11 +327,7 @@ impl Engine {
             tun: Some(TunPatch {
                 enable: Some(true),
                 device,
-                auto_route: None,
-                auto_detect_interface: None,
-                dns_hijack: None,
-                mtu: None,
-                strict_route: None,
+                ..TunPatch::default()
             }),
             ..UpdateRequest::default()
         };
@@ -348,12 +344,7 @@ impl Engine {
         self.update(UpdateRequest {
             tun: Some(TunPatch {
                 enable: Some(false),
-                device: None,
-                auto_route: None,
-                auto_detect_interface: None,
-                dns_hijack: None,
-                mtu: None,
-                strict_route: None,
+                ..TunPatch::default()
             }),
             ..UpdateRequest::default()
         })

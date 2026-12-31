@@ -523,13 +523,9 @@ async fn a_failed_tun_parameter_patch_rolls_back_and_disables_tun() {
     engine
         .update(crate::UpdateRequest {
             tun: Some(crate::TunPatch {
-                enable: None,
                 device: Some(NO_DEVICE.into()),
-                auto_route: None,
-                auto_detect_interface: None,
-                dns_hijack: None,
                 mtu: Some(1400),
-                strict_route: None,
+                ..crate::TunPatch::default()
             }),
             ..crate::UpdateRequest::default()
         })

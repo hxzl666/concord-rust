@@ -2568,6 +2568,20 @@ async fn v3_external_ui_unconfigured_and_symlinked_root_return_404() {
     }
 }
 
+fn yaml_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+fn yaml_path(path: &std::path::Path) -> String {
+    yaml_string(&path.to_string_lossy())
+}
+
+#[test]
+fn yaml_path_escapes_windows_backslashes() {
+    let quoted = yaml_path(std::path::Path::new(r"C:\Users\test\ui"));
+    assert_eq!(quoted, r#""C:\\Users\\test\\ui""#);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v3_external_ui_rejects_home_root_and_sensitive_files() {
     // 1. external-ui: "." resolves to home root -> must reject and never serve config.yaml
@@ -2590,8 +2604,7 @@ async fn v3_external_ui_rejects_home_root_and_sensitive_files() {
     assert!(!idx.body.contains("ROOT_INDEX"));
 
     // 2. Absolute path equal to home root -> must also reject
-    let home_str = rig._dir.path().display().to_string();
-    let abs_profile = format!("{PROFILE}external-ui: \"{home_str}\"\n");
+    let abs_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(rig._dir.path()));
     let reload = rig
         .call("PUT", "/configs", Some(json!({ "payload": abs_profile })))
         .await;
@@ -2739,8 +2752,8 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
 
     // 1. Absolute SAFE_PATHS UI + external-ui-name: metacubexd
     let profile = format!(
-        "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: metacubexd\n",
-        safe_ui.display()
+        "{PROFILE}external-ui: {}\nexternal-ui-name: metacubexd\n",
+        yaml_path(&safe_ui)
     );
     let rig = Rig::with_profile_and_safe_paths(true, &profile, &[safe_root.path()]).await;
 
@@ -2822,7 +2835,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     rig.served.await.unwrap();
 
     // 3. No external-ui-name: 404 when root index.html absent, 200 when present
-    let profile_no_name = format!("{PROFILE}external-ui: \"{}\"\n", safe_ui.display());
+    let profile_no_name = format!("{PROFILE}external-ui: {}\n", yaml_path(&safe_ui));
     let rig = Rig::with_profile_and_safe_paths(true, &profile_no_name, &[safe_root.path()]).await;
     let r_missing = raw(rig.port, "GET", "/ui/", &[], None).await;
     assert_eq!(r_missing.status, 404, "must not generate directory listing");
@@ -2836,8 +2849,8 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
 
     // 4. Missing external-ui-name subdir -> no redirect, falls back to root index.html (200) or 404
     let profile_missing_name = format!(
-        "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: missing\n",
-        safe_ui.display()
+        "{PROFILE}external-ui: {}\nexternal-ui-name: missing\n",
+        yaml_path(&safe_ui)
     );
     let rig =
         Rig::with_profile_and_safe_paths(true, &profile_missing_name, &[safe_root.path()]).await;
@@ -2856,7 +2869,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
         let sym_ui = safe_root.path().join("sym_ui");
         std::fs::write(outside.path().join("index.html"), "ESCAPED_SAFE_ROOT").unwrap();
         std::os::unix::fs::symlink(outside.path(), &sym_ui).unwrap();
-        let sym_profile = format!("{PROFILE}external-ui: \"{}\"\n", sym_ui.display());
+        let sym_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(&sym_ui));
         let rig = Rig::with_profile_and_safe_paths(true, &sym_profile, &[safe_root.path()]).await;
         let resp = raw(rig.port, "GET", "/ui/", &[], None).await;
         assert!(
@@ -2874,7 +2887,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     let other_ui = other_tmp.path().join("ui");
     std::fs::create_dir_all(&other_ui).unwrap();
     std::fs::write(other_ui.join("index.html"), "OUTSIDE_UI").unwrap();
-    let outside_profile = format!("{PROFILE}external-ui: \"{}\"\n", other_ui.display());
+    let outside_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(&other_ui));
     let rig = Rig::with_profile_and_safe_paths(true, &outside_profile, &[safe_root.path()]).await;
     let r_out = raw(rig.port, "GET", "/ui/", &[], None).await;
     assert_eq!(r_out.status, 404);
@@ -2886,7 +2899,7 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     std::fs::write(safe_ui.join(".env"), "SECRET=1").unwrap();
     std::fs::write(safe_ui.join("config.yaml"), "secret: 1").unwrap();
     std::fs::write(safe_ui.join("tls.key"), "KEY").unwrap();
-    let exact_safe_profile = format!("{PROFILE}external-ui: \"{}\"\n", safe_ui.display());
+    let exact_safe_profile = format!("{PROFILE}external-ui: {}\n", yaml_path(&safe_ui));
     let rig = Rig::with_profile_and_safe_paths(true, &exact_safe_profile, &[&safe_ui]).await;
     let r_sub = raw(rig.port, "GET", "/ui/metacubexd/", &[], None).await;
     assert_eq!(r_sub.status, 200);
@@ -2936,9 +2949,9 @@ async fn v5_external_ui_safe_paths_and_mihomo_semantics() {
     // 10. Invalid external-ui-name (slash/traversal/dot/abs) -> 404 on /ui/ and /ui/metacubexd/
     for bad_name in ["a/b", "a\\b", "..", ".", "/abs"] {
         let bad_profile = format!(
-            "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: \"{}\"\n",
-            safe_ui.display(),
-            bad_name.replace('\\', "\\\\")
+            "{PROFILE}external-ui: {}\nexternal-ui-name: {}\n",
+            yaml_path(&safe_ui),
+            yaml_string(bad_name)
         );
         let rig = Rig::with_profile_and_safe_paths(true, &bad_profile, &[safe_root.path()]).await;
         assert_eq!(
@@ -2973,8 +2986,8 @@ async fn v5_external_ui_redirect_normalizes_path_no_protocol_relative() {
     std::fs::write(spaced_dir.join("index.html"), "<html>spaced</html>").unwrap();
 
     let profile = format!(
-        "{PROFILE}external-ui: \"{}\"\nexternal-ui-name: metacubexd\n",
-        safe_ui.display()
+        "{PROFILE}external-ui: {}\nexternal-ui-name: metacubexd\n",
+        yaml_path(&safe_ui)
     );
     let rig = Rig::with_profile_and_safe_paths(true, &profile, &[safe_root.path()]).await;
 
@@ -3243,6 +3256,241 @@ rules:
         rig.call("GET", "/configs", None).await.json()["geo-update-interval"],
         12
     );
+
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn put_configs_accepts_safe_paths_and_force_reloads_controller() {
+    let safe_root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let safe_profile = safe_root.path().join("alt.yaml");
+    let outside_profile = outside.path().join("escape.yaml");
+    std::fs::write(&safe_profile, "mode: global\nrules:\n  - MATCH,DIRECT\n").unwrap();
+    std::fs::write(&outside_profile, "mode: direct\nrules:\n  - MATCH,DIRECT\n").unwrap();
+
+    let rig = Rig::with_profile_and_safe_paths(true, PROFILE, &[safe_root.path()]).await;
+    let working_before = std::fs::read_to_string(rig._dir.path().join("config.yaml")).unwrap();
+
+    // Path under SAFE_PATHS succeeds in-place without overwriting <home>/config.yaml.
+    let ok = rig
+        .call(
+            "PUT",
+            "/configs",
+            Some(json!({ "path": safe_profile.to_string_lossy() })),
+        )
+        .await;
+    assert_eq!(ok.status, 204, "{}", ok.body);
+    assert_eq!(
+        rig.call("GET", "/configs", None).await.json()["mode"],
+        "global"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig._dir.path().join("config.yaml")).unwrap(),
+        working_before
+    );
+
+    // Path outside SAFE_PATHS is rejected with 400.
+    let rejected = rig
+        .call(
+            "PUT",
+            "/configs",
+            Some(json!({ "path": outside_profile.to_string_lossy() })),
+        )
+        .await;
+    assert_eq!(rejected.status, 400, "{}", rejected.body);
+
+    // Symlink inside SAFE_PATHS pointing outside is rejected with 400.
+    #[cfg(unix)]
+    {
+        let link = safe_root.path().join("link.yaml");
+        std::os::unix::fs::symlink(&outside_profile, &link).unwrap();
+        let sym = rig
+            .call(
+                "PUT",
+                "/configs",
+                Some(json!({ "path": link.to_string_lossy() })),
+            )
+            .await;
+        assert_eq!(sym.status, 400, "{}", sym.body);
+    }
+
+    // Without ?force=true, PUT /configs does not rotate the controller secret.
+    let no_force = rig
+        .call(
+            "PUT",
+            "/configs",
+            Some(json!({ "payload": with_controller(PROFILE, rig.port, "ignored-secret") })),
+        )
+        .await;
+    assert_eq!(no_force.status, 204, "{}", no_force.body);
+    assert_eq!(rig.call("GET", "/version", None).await.status, 200);
+
+    // With ?force=true, PUT /configs rotates the controller secret.
+    takes_the_new_secret(&rig, "forced-secret", async {
+        let forced = rig
+            .call(
+                "PUT",
+                "/configs?force=true",
+                Some(json!({ "payload": with_controller(PROFILE, rig.port, "forced-secret") })),
+            )
+            .await;
+        assert_eq!(forced.status, 204, "{}", forced.body);
+    })
+    .await;
+
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn patch_configs_tun_fields_round_trip_through_get_configs() {
+    let rig = Rig::with_profile(true, PROFILE).await;
+    let patch = rig
+        .call(
+            "PATCH",
+            "/configs",
+            Some(json!({
+                "tun": {
+                    "route-address": ["10.0.0.0/8"],
+                    "route-exclude-address": ["192.168.0.0/16"],
+                    "congestion-controller": "bbr",
+                    "udp-timeout": 45,
+                    "disable-icmp-forwarding": true,
+                    "include-interface": ["eth0"],
+                    "exclude-interface": ["docker0"],
+                    "include-uid": [1000],
+                    "exclude-uid": [0],
+                    "exclude-src-port": [5353],
+                    "exclude-dst-port": [123],
+                }
+            })),
+        )
+        .await;
+    assert_eq!(patch.status, 204, "{}", patch.body);
+
+    let got = rig.call("GET", "/configs", None).await;
+    assert_eq!(got.status, 200);
+    let tun = &got.json()["tun"];
+    assert_eq!(tun["route-address"], json!(["10.0.0.0/8"]));
+    assert_eq!(tun["route-exclude-address"], json!(["192.168.0.0/16"]));
+    assert_eq!(tun["congestion-controller"], "bbr");
+    assert_eq!(tun["udp-timeout"], 45);
+    assert_eq!(tun["disable-icmp-forwarding"], true);
+    assert_eq!(tun["include-interface"], json!(["eth0"]));
+    assert_eq!(tun["exclude-interface"], json!(["docker0"]));
+    assert_eq!(tun["include-uid"], json!([1000]));
+    assert_eq!(tun["exclude-uid"], json!([0]));
+    assert_eq!(tun["exclude-src-port"], json!([5353]));
+    assert_eq!(tun["exclude-dst-port"], json!([123]));
+
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reload_and_restart_flush_responses_before_rebinding_controller() {
+    let rig = Rig::with_profile(true, PROFILE).await;
+
+    // Hold an idle keep-alive connection and a chunked stream open across the reload
+    // to verify neither blocks rebinding past DRAIN_TIMEOUT.
+    let mut keep_alive = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    keep_alive
+        .write_all(
+            format!(
+                "GET /version HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+                rig.secret
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut ka_buf = [0u8; 512];
+    let n = timeout(PATIENCE, keep_alive.read(&mut ka_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&ka_buf[..n])
+            .unwrap()
+            .contains("200 OK")
+    );
+
+    let mut traffic_stream = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    traffic_stream
+        .write_all(
+            format!(
+                "GET /traffic HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+                rig.secret
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut traffic_reader = BufReader::new(traffic_stream);
+    let mut status_line = String::new();
+    timeout(PATIENCE, traffic_reader.read_line(&mut status_line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status_line.contains("200 OK"), "{status_line}");
+
+    // PUT /configs?force=true changing secret must flush 204 and rebind quickly.
+    let started = Instant::now();
+    let forced = rig
+        .call(
+            "PUT",
+            "/configs?force=true",
+            Some(json!({ "payload": with_controller(PROFILE, rig.port, "rotated-1") })),
+        )
+        .await;
+    assert_eq!(forced.status, 204, "{}", forced.body);
+    timeout(Duration::from_secs(1), async {
+        while status(rig.port, "rotated-1").await != Some(200) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("new secret after PUT /configs?force=true did not come up within 1s");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "rebind took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status(rig.port, rig.secret).await, Some(401));
+
+    // POST /restart changing secret and port must flush 200 {"status":"ok"} and rebind quickly.
+    let next_port = port_to_bind_later();
+    std::fs::write(
+        rig._dir.path().join("config.yaml"),
+        with_controller(PROFILE, next_port, "rotated-2"),
+    )
+    .unwrap();
+    let started = Instant::now();
+    let restarted = raw(
+        rig.port,
+        "POST",
+        "/restart",
+        &[("Authorization", "Bearer rotated-1")],
+        None,
+    )
+    .await;
+    assert_eq!(restarted.status, 200, "{}", restarted.body);
+    assert_eq!(restarted.json(), json!({ "status": "ok" }));
+    timeout(Duration::from_secs(1), async {
+        while status(next_port, "rotated-2").await != Some(200) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("new port/secret after POST /restart did not come up within 1s");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "restart rebind took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status(next_port, "rotated-1").await, Some(401));
 
     rig.stop.cancel();
     rig.served.await.unwrap();

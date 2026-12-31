@@ -509,7 +509,7 @@ pub fn configs(state: &GeneralState) -> Value {
         "interface-name": state.interface_name,
         "routing-mark": state.routing_mark,
         "geox-url": {
-            "geo-ip": geo("mmdb"),
+            "geo-ip": "",
             "mmdb": geo("mmdb"),
             "asn": geo("asn"),
             "geo-site": geo("geosite"),
@@ -530,14 +530,60 @@ pub fn configs(state: &GeneralState) -> Value {
     });
     // mihomo tags these `omitempty`: absent at the zero value, present when set.
     if let Some(tun) = general.get_mut("tun").and_then(Value::as_object_mut) {
-        if state.tun.mtu != 0 {
-            tun.insert("mtu".into(), json!(state.tun.mtu));
-        }
-        if state.tun.strict_route {
-            tun.insert("strict-route".into(), json!(true));
-        }
+        insert_tun_optional_fields(tun, &state.tun);
     }
     general
+}
+
+fn insert_tun_optional_fields(
+    tun: &mut serde_json::Map<String, Value>,
+    state: &concord_proto::types::TunState,
+) {
+    if state.mtu != 0 {
+        tun.insert("mtu".into(), json!(state.mtu));
+    }
+    if state.strict_route {
+        tun.insert("strict-route".into(), json!(true));
+    }
+    if !state.route_address.is_empty() {
+        tun.insert("route-address".into(), json!(state.route_address));
+    }
+    if !state.route_exclude_address.is_empty() {
+        tun.insert(
+            "route-exclude-address".into(),
+            json!(state.route_exclude_address),
+        );
+    }
+    if !state.congestion_controller.is_empty() {
+        tun.insert(
+            "congestion-controller".into(),
+            json!(state.congestion_controller),
+        );
+    }
+    if state.udp_timeout > 0 {
+        tun.insert("udp-timeout".into(), json!(state.udp_timeout));
+    }
+    if state.disable_icmp_forwarding {
+        tun.insert("disable-icmp-forwarding".into(), json!(true));
+    }
+    if !state.include_interface.is_empty() {
+        tun.insert("include-interface".into(), json!(state.include_interface));
+    }
+    if !state.exclude_interface.is_empty() {
+        tun.insert("exclude-interface".into(), json!(state.exclude_interface));
+    }
+    if !state.include_uid.is_empty() {
+        tun.insert("include-uid".into(), json!(state.include_uid));
+    }
+    if !state.exclude_uid.is_empty() {
+        tun.insert("exclude-uid".into(), json!(state.exclude_uid));
+    }
+    if !state.exclude_src_port.is_empty() {
+        tun.insert("exclude-src-port".into(), json!(state.exclude_src_port));
+    }
+    if !state.exclude_dst_port.is_empty() {
+        tun.insert("exclude-dst-port".into(), json!(state.exclude_dst_port));
+    }
 }
 
 pub struct ConnectionId(u64);
@@ -1203,7 +1249,8 @@ pub(crate) mod tests {
         assert_eq!(body["geox-url"]["geo-site"], "https://x/geosite");
         assert!(body["geox-url"].get("geosite").is_none());
         assert!(body["geox-url"].get("geoip").is_none());
-        assert_eq!(body["geox-url"]["geo-ip"], "https://x/mmdb");
+        assert_eq!(body["geox-url"]["geo-ip"], "");
+        assert_eq!(body["geox-url"]["mmdb"], "https://x/mmdb");
         assert_eq!(body["tun"]["stack"], "gvisor");
         assert!(body["tun"].get("mtu").is_none());
         assert!(body["tun"].get("auto-redirect").is_none());
@@ -1211,9 +1258,34 @@ pub(crate) mod tests {
         let mut tuned = state.clone();
         tuned.tun.mtu = 1500;
         tuned.tun.strict_route = true;
+        tuned.tun.route_address = vec!["10.0.0.0/8".into()];
+        tuned.tun.route_exclude_address = vec!["192.168.0.0/16".into()];
+        tuned.tun.congestion_controller = "bbr".into();
+        tuned.tun.udp_timeout = 60;
+        tuned.tun.disable_icmp_forwarding = true;
+        tuned.tun.include_interface = vec!["eth0".into()];
+        tuned.tun.exclude_interface = vec!["docker0".into()];
+        tuned.tun.include_uid = vec![1000];
+        tuned.tun.exclude_uid = vec![0];
+        tuned.tun.exclude_src_port = vec![5353];
+        tuned.tun.exclude_dst_port = vec![123];
         let body = configs(&tuned);
         assert_eq!(body["tun"]["mtu"], 1500);
         assert_eq!(body["tun"]["strict-route"], true);
+        assert_eq!(body["tun"]["route-address"], json!(["10.0.0.0/8"]));
+        assert_eq!(
+            body["tun"]["route-exclude-address"],
+            json!(["192.168.0.0/16"])
+        );
+        assert_eq!(body["tun"]["congestion-controller"], "bbr");
+        assert_eq!(body["tun"]["udp-timeout"], 60);
+        assert_eq!(body["tun"]["disable-icmp-forwarding"], true);
+        assert_eq!(body["tun"]["include-interface"], json!(["eth0"]));
+        assert_eq!(body["tun"]["exclude-interface"], json!(["docker0"]));
+        assert_eq!(body["tun"]["include-uid"], json!([1000]));
+        assert_eq!(body["tun"]["exclude-uid"], json!([0]));
+        assert_eq!(body["tun"]["exclude-src-port"], json!([5353]));
+        assert_eq!(body["tun"]["exclude-dst-port"], json!([123]));
         assert!(body["tun"].get("auto-redirect").is_none());
         assert_eq!(body["tun"]["dns-hijack"], Value::Null);
         assert_eq!(body["authentication"], Value::Null);

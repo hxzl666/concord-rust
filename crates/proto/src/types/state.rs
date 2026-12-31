@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{FindProcessMode, LogLevel, TunnelMode};
 
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
 dto! {
     /// The order of a change among all changes of state a host keeps.
     pub struct ChangeSeq {
@@ -17,8 +21,30 @@ dto! {
         pub auto_route: bool,
         pub auto_detect_interface: bool,
         pub dns_hijack: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub route_address: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub route_exclude_address: Vec<String>,
         pub mtu: u32,
         pub strict_route: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub congestion_controller: String,
+        #[serde(default, skip_serializing_if = "is_zero_i64")]
+        pub udp_timeout: i64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub disable_icmp_forwarding: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub include_interface: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub exclude_interface: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub include_uid: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub exclude_uid: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub exclude_src_port: Vec<u16>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub exclude_dst_port: Vec<u16>,
     }
 
     /// The general settings in force. `seq` is the last change reflected here and

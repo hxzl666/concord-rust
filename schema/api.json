@@ -2530,6 +2530,24 @@
             "type": "string"
           }
         },
+        "routeAddress": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "routeExcludeAddress": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "mtu": {
           "type": [
             "integer",
@@ -2543,6 +2561,89 @@
             "boolean",
             "null"
           ]
+        },
+        "congestionController": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "udpTimeout": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "disableIcmpForwarding": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "includeInterface": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "excludeInterface": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "includeUid": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "excludeUid": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "excludeSrcPort": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "excludeDstPort": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
         }
       }
     },
@@ -2785,6 +2886,18 @@
             "type": "string"
           }
         },
+        "routeAddress": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "routeExcludeAddress": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "mtu": {
           "type": "integer",
           "format": "uint32",
@@ -2792,6 +2905,62 @@
         },
         "strictRoute": {
           "type": "boolean"
+        },
+        "congestionController": {
+          "type": "string"
+        },
+        "udpTimeout": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "disableIcmpForwarding": {
+          "type": "boolean"
+        },
+        "includeInterface": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "excludeInterface": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "includeUid": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "excludeUid": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "excludeSrcPort": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "excludeDstPort": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
         }
       },
       "required": [

@@ -115,8 +115,19 @@ impl Patch {
                         auto_route: tun.auto_route,
                         auto_detect_interface: tun.auto_detect_interface,
                         dns_hijack: tun.dns_hijack,
+                        route_address: tun.route_address,
+                        route_exclude_address: tun.route_exclude_address,
                         mtu: tun.mtu,
                         strict_route: tun.strict_route,
+                        congestion_controller: tun.congestion_controller,
+                        udp_timeout: tun.udp_timeout,
+                        disable_icmp_forwarding: tun.disable_icmp_forwarding,
+                        include_interface: tun.include_interface,
+                        exclude_interface: tun.exclude_interface,
+                        include_uid: tun.include_uid,
+                        exclude_uid: tun.exclude_uid,
+                        exclude_src_port: tun.exclude_src_port,
+                        exclude_dst_port: tun.exclude_dst_port,
                     });
                 }
             }
@@ -138,8 +149,19 @@ fn tun_present(tun: &Tun) -> bool {
         || tun.auto_route.is_some()
         || tun.auto_detect_interface.is_some()
         || tun.dns_hijack.is_some()
+        || tun.route_address.is_some()
+        || tun.route_exclude_address.is_some()
         || tun.mtu.is_some()
         || tun.strict_route.is_some()
+        || tun.congestion_controller.is_some()
+        || tun.udp_timeout.is_some()
+        || tun.disable_icmp_forwarding.is_some()
+        || tun.include_interface.is_some()
+        || tun.exclude_interface.is_some()
+        || tun.include_uid.is_some()
+        || tun.exclude_uid.is_some()
+        || tun.exclude_src_port.is_some()
+        || tun.exclude_dst_port.is_some()
 }
 
 #[derive(Default)]
@@ -150,8 +172,19 @@ struct Tun {
     auto_route: Option<bool>,
     auto_detect_interface: Option<bool>,
     dns_hijack: Option<Vec<String>>,
+    route_address: Option<Vec<IpCidr>>,
+    route_exclude_address: Option<Vec<IpCidr>>,
     mtu: Option<u32>,
     strict_route: Option<bool>,
+    congestion_controller: Option<String>,
+    udp_timeout: Option<i64>,
+    disable_icmp_forwarding: Option<bool>,
+    include_interface: Option<Vec<String>>,
+    exclude_interface: Option<Vec<String>>,
+    include_uid: Option<Vec<u32>>,
+    exclude_uid: Option<Vec<u32>>,
+    exclude_src_port: Option<Vec<u16>>,
+    exclude_dst_port: Option<Vec<u16>>,
     ignored: BTreeSet<String>,
 }
 
@@ -172,8 +205,19 @@ impl ObjectFields for Tun {
             "auto-route" => self.auto_route = fields.next_value()?,
             "auto-detect-interface" => self.auto_detect_interface = fields.next_value()?,
             "dns-hijack" => self.dns_hijack = fields.next_value()?,
+            "route-address" => self.route_address = read_prefixes(fields)?,
+            "route-exclude-address" => self.route_exclude_address = read_prefixes(fields)?,
             "mtu" => self.mtu = fields.next_value()?,
             "strict-route" => self.strict_route = fields.next_value()?,
+            "congestion-controller" => self.congestion_controller = fields.next_value()?,
+            "udp-timeout" => self.udp_timeout = read_nonneg_i64(fields)?,
+            "disable-icmp-forwarding" => self.disable_icmp_forwarding = fields.next_value()?,
+            "include-interface" => self.include_interface = fields.next_value()?,
+            "exclude-interface" => self.exclude_interface = fields.next_value()?,
+            "include-uid" => self.include_uid = fields.next_value()?,
+            "exclude-uid" => self.exclude_uid = fields.next_value()?,
+            "exclude-src-port" => self.exclude_src_port = fields.next_value()?,
+            "exclude-dst-port" => self.exclude_dst_port = fields.next_value()?,
             "stack" => {
                 fields.next_value::<IgnoredAny>()?;
             }
@@ -186,6 +230,16 @@ impl ObjectFields for Tun {
             }
         }
         Ok(())
+    }
+}
+
+fn read_nonneg_i64<'de, M: MapAccess<'de>>(fields: &mut M) -> Result<Option<i64>, M::Error> {
+    match fields.next_value::<Option<i64>>()? {
+        None => Ok(None),
+        Some(value) if value >= 0 => Ok(Some(value)),
+        Some(value) => Err(M::Error::custom(format!(
+            "udp-timeout must be non-negative, got {value}"
+        ))),
     }
 }
 
@@ -403,6 +457,34 @@ mod tests {
             with_mmdb.geox_url.get("mmdb").map(|s| s.as_str()),
             Some("https://x/Country.mmdb")
         );
+
+        let round_trip = patch_params(
+            json!({
+                "geox-url": {
+                    "geo-ip": "",
+                    "mmdb": "https://x/Country.mmdb",
+                    "asn": "https://x/GeoLite2-ASN.mmdb",
+                    "geo-site": "https://x/geosite.dat"
+                }
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(round_trip.geox_url.get("geoip"), None);
+        assert_eq!(round_trip.geox_url.get("geo-ip"), None);
+        assert_eq!(
+            round_trip.geox_url.get("mmdb").map(|s| s.as_str()),
+            Some("https://x/Country.mmdb")
+        );
+        assert_eq!(
+            round_trip.geox_url.get("asn").map(|s| s.as_str()),
+            Some("https://x/GeoLite2-ASN.mmdb")
+        );
+        assert_eq!(
+            round_trip.geox_url.get("geosite").map(|s| s.as_str()),
+            Some("https://x/geosite.dat")
+        );
     }
 
     #[test]
@@ -485,5 +567,50 @@ mod tests {
             .ok()
             .unwrap();
         assert_eq!(null.geo_update_interval, None);
+    }
+
+    #[test]
+    fn tun_patch_maps_all_implemented_fields() {
+        let body = json!({
+            "tun": {
+                "route-address": ["10.0.0.0/8", "fc00::/7"],
+                "route-exclude-address": ["192.168.0.0/16"],
+                "congestion-controller": "bbr",
+                "udp-timeout": 60,
+                "disable-icmp-forwarding": true,
+                "include-interface": ["eth0"],
+                "exclude-interface": ["docker0"],
+                "include-uid": [1000],
+                "exclude-uid": [0],
+                "exclude-src-port": [5353],
+                "exclude-dst-port": [123],
+            }
+        });
+        let tun = patch_params(body, false).unwrap().tun.unwrap();
+        assert_eq!(
+            tun.route_address,
+            Some(vec![
+                "10.0.0.0/8".parse().unwrap(),
+                "fc00::/7".parse().unwrap()
+            ])
+        );
+        assert_eq!(
+            tun.route_exclude_address,
+            Some(vec!["192.168.0.0/16".parse().unwrap()])
+        );
+        assert_eq!(tun.congestion_controller.as_deref(), Some("bbr"));
+        assert_eq!(tun.udp_timeout, Some(60));
+        assert_eq!(tun.disable_icmp_forwarding, Some(true));
+        assert_eq!(tun.include_interface, Some(vec!["eth0".to_string()]));
+        assert_eq!(tun.exclude_interface, Some(vec!["docker0".to_string()]));
+        assert_eq!(tun.include_uid, Some(vec![1000]));
+        assert_eq!(tun.exclude_uid, Some(vec![0]));
+        assert_eq!(tun.exclude_src_port, Some(vec![5353]));
+        assert_eq!(tun.exclude_dst_port, Some(vec![123]));
+
+        assert!(matches!(
+            patch_params(json!({ "tun": { "udp-timeout": -1 } }), false),
+            Err(Refusal::Invalid)
+        ));
     }
 }

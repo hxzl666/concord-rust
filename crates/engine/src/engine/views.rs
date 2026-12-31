@@ -165,8 +165,29 @@ impl Engine {
                 auto_route: applied.tun.auto_route,
                 auto_detect_interface: applied.tun.auto_detect_interface,
                 dns_hijack: applied.tun.dns_hijack.clone(),
+                route_address: applied
+                    .tun
+                    .route_address
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                route_exclude_address: applied
+                    .tun
+                    .route_exclude_address
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
                 mtu: applied.tun.mtu,
                 strict_route: applied.tun.strict_route,
+                congestion_controller: applied.tun.congestion_controller.clone(),
+                udp_timeout: applied.tun.udp_timeout,
+                disable_icmp_forwarding: applied.tun.disable_icmp_forwarding,
+                include_interface: applied.tun.include_interface.clone(),
+                exclude_interface: applied.tun.exclude_interface.clone(),
+                include_uid: applied.tun.include_uid.clone(),
+                exclude_uid: applied.tun.exclude_uid.clone(),
+                exclude_src_port: applied.tun.exclude_src_port.clone(),
+                exclude_dst_port: applied.tun.exclude_dst_port.clone(),
             },
             selections: Vec::new(),
             fell_back: applied.fell_back,

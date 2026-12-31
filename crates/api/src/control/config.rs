@@ -76,8 +76,15 @@ impl Control {
             StartedProfile::Inline(bytes) => ProfileOrigin::Inline(bytes),
             StartedProfile::Working => ProfileOrigin::Working,
         };
-        self.reload_locked(ticket, origin, Reload::Started, Some(started), reloading)
-            .await
+        self.reload_locked(
+            ticket,
+            origin,
+            Reload::Started,
+            false,
+            Some(started),
+            reloading,
+        )
+        .await
     }
 
     /// Startup CLI/env overrides for standalone controller settings (`-ext-ctl`, `-ext-ui`, `-secret`).
@@ -100,15 +107,27 @@ impl Control {
     /// replaces the working `config.yaml` whole, after it validates, and is
     /// applied as `concord run` applies it; a path profile is read in place
     /// and leaves `config.yaml` untouched. A path must be absolute and inside
-    /// the home directory, as mihomo's safe paths are by default.
+    /// the home directory or a configured `SAFE_PATHS` root (when unprivileged).
     pub async fn reload_profile_as(
         &self,
         origin: Origin,
         reload: Reload,
     ) -> Result<ConfigApplyResult, ApiError> {
+        self.reload_profile_with_force(origin, reload, false).await
+    }
+
+    /// As [`Self::reload_profile_as`]; when `force` is true (`PUT /configs?force=true`),
+    /// controller settings from the reloaded profile are applied as on a full load
+    /// (still subject to CLI overrides).
+    pub async fn reload_profile_with_force(
+        &self,
+        origin: Origin,
+        reload: Reload,
+        force: bool,
+    ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
         let reloading = self.queue_reload().await;
-        self.reload_locked(ticket, origin, reload, None, reloading)
+        self.reload_locked(ticket, origin, reload, force, None, reloading)
             .await
     }
 
@@ -135,6 +154,7 @@ impl Control {
         ticket: LifeTicket,
         origin: Origin,
         reload: Reload,
+        force: bool,
         started_override: Option<ProfileOrigin>,
         reloading: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<ConfigApplyResult, ApiError> {
@@ -154,7 +174,7 @@ impl Control {
         let started = started_override
             .clone()
             .or_else(|| lock(&self.profile_source).clone());
-        let loads = origin == Origin::Host || matches!(reload, Reload::Started);
+        let loads = origin == Origin::Host || force || matches!(reload, Reload::Started);
         let mut new_source = started_override;
         let source = match reload {
             Reload::Text(text) => {
@@ -170,7 +190,7 @@ impl Control {
                 }
                 let file = self
                     .engine
-                    .read_profile_file(path.clone())
+                    .read_profile_file_safe(path.clone())
                     .await
                     .map_err(|failure| ApiError::invalid_field("path", failure.to_string()))?;
                 new_source = Some(ProfileOrigin::File(PathBuf::from(path)));
@@ -369,15 +389,31 @@ impl Control {
         };
         self.require_configured()?;
         let request = UpdateRequest {
-            tun: params.tun.map(|tun| EngineTunPatch {
-                enable: tun.enable,
-                device: tun.device,
-                auto_route: tun.auto_route,
-                auto_detect_interface: tun.auto_detect_interface,
-                dns_hijack: tun.dns_hijack,
-                mtu: tun.mtu,
-                strict_route: tun.strict_route,
-            }),
+            tun: params
+                .tun
+                .map(|tun| {
+                    Ok::<_, ApiError>(EngineTunPatch {
+                        enable: tun.enable,
+                        device: tun.device,
+                        auto_route: tun.auto_route,
+                        auto_detect_interface: tun.auto_detect_interface,
+                        dns_hijack: tun.dns_hijack,
+                        route_address: prefixes(tun.route_address)?,
+                        route_exclude_address: prefixes(tun.route_exclude_address)?,
+                        mtu: tun.mtu,
+                        strict_route: tun.strict_route,
+                        congestion_controller: tun.congestion_controller,
+                        udp_timeout: tun.udp_timeout,
+                        disable_icmp_forwarding: tun.disable_icmp_forwarding,
+                        include_interface: tun.include_interface,
+                        exclude_interface: tun.exclude_interface,
+                        include_uid: tun.include_uid,
+                        exclude_uid: tun.exclude_uid,
+                        exclude_src_port: tun.exclude_src_port,
+                        exclude_dst_port: tun.exclude_dst_port,
+                    })
+                })
+                .transpose()?,
             allow_lan: params.allow_lan,
             bind_address: params.bind_address,
             lan_allowed_ips: prefixes(params.lan_allowed_ips)?,
