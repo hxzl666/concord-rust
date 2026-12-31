@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "concord-common"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "concord-config"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "age",
  "base64 0.23.1",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "concord-dns"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "concord-download"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "concord-group"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "concord-inbound"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "concord-net"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "concord-common",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "concord-netstack"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "concord-common",
  "concord-platform",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "concord-platform"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "concord-common",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "concord-proxy"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes",
  "arc-swap",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "concord-quic"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "blake2 0.11.0",
  "bytes",
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "concord-rules"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "concord-tls"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "concord-transport"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "concord-tunnel"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "arc-swap",
  "async-trait",
