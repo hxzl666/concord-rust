@@ -367,7 +367,7 @@ fn record_socket_metrics(
         let (received, sent) = sockets::metrics(before, after, m);
         if let Some(counts) = closed.core.syscall_counts.filter(|c| c.get("splice") == 0) {
             let per_call =
-                |bytes: u64, calls: u64| (calls > 0).then(|| bytes as f64 / calls as f64);
+                |bytes: u64, calls: u64| (calls > 0).then_some(bytes as f64 / calls as f64);
             if let Some(v) = per_call(received, counts.sum(&syscalls::RECV)) {
                 m.insert("socket_bytes_per_recv_call".into(), v);
             }

@@ -160,7 +160,7 @@ pub fn summarize(events: &[Event], meta: &Meta) -> Summary {
         t0_s: meta.t0,
         phases,
         faulted_node_failure_share: (denominator > 0)
-            .then(|| observed_failures as f64 / denominator as f64),
+            .then_some(observed_failures as f64 / denominator as f64),
         first_failure_after_t0_s: failure_times
             .iter()
             .copied()

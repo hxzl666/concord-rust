@@ -377,14 +377,14 @@ fn meets(x: &Curve, y: &Curve, gap: f64) -> Option<f64> {
         d * x.b * y.b + x.a * y.b - y.a * x.b,
     );
     let roots = if qa == 0.0 {
-        [(qb != 0.0).then(|| -qc / qb), None]
+        [(qb != 0.0).then_some(-qc / qb), None]
     } else {
         let disc = qb * qb - 4.0 * qa * qc;
         if disc < 0.0 {
             return None;
         }
         let q = -0.5 * (qb + qb.signum() * disc.sqrt());
-        [Some(q / qa), (q != 0.0).then(|| qc / q)]
+        [Some(q / qa), (q != 0.0).then_some(qc / q)]
     };
     roots
         .into_iter()
