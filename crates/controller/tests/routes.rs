@@ -3375,3 +3375,110 @@ async fn patch_configs_tun_fields_round_trip_through_get_configs() {
     rig.stop.cancel();
     rig.served.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reload_and_restart_flush_responses_before_rebinding_controller() {
+    let rig = Rig::with_profile(true, PROFILE).await;
+
+    // Hold an idle keep-alive connection and a chunked stream open across the reload
+    // to verify neither blocks rebinding past DRAIN_TIMEOUT.
+    let mut keep_alive = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    keep_alive
+        .write_all(
+            format!(
+                "GET /version HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+                rig.secret
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut ka_buf = [0u8; 512];
+    let n = timeout(PATIENCE, keep_alive.read(&mut ka_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&ka_buf[..n])
+            .unwrap()
+            .contains("200 OK")
+    );
+
+    let mut traffic_stream = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    traffic_stream
+        .write_all(
+            format!(
+                "GET /traffic HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+                rig.secret
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut traffic_reader = BufReader::new(traffic_stream);
+    let mut status_line = String::new();
+    timeout(PATIENCE, traffic_reader.read_line(&mut status_line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status_line.contains("200 OK"), "{status_line}");
+
+    // PUT /configs?force=true changing secret must flush 204 and rebind quickly.
+    let started = Instant::now();
+    let forced = rig
+        .call(
+            "PUT",
+            "/configs?force=true",
+            Some(json!({ "payload": with_controller(PROFILE, rig.port, "rotated-1") })),
+        )
+        .await;
+    assert_eq!(forced.status, 204, "{}", forced.body);
+    timeout(Duration::from_secs(1), async {
+        while status(rig.port, "rotated-1").await != Some(200) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("new secret after PUT /configs?force=true did not come up within 1s");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "rebind took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status(rig.port, rig.secret).await, Some(401));
+
+    // POST /restart changing secret and port must flush 200 {"status":"ok"} and rebind quickly.
+    let next_port = port_to_bind_later();
+    std::fs::write(
+        rig._dir.path().join("config.yaml"),
+        with_controller(PROFILE, next_port, "rotated-2"),
+    )
+    .unwrap();
+    let started = Instant::now();
+    let restarted = raw(
+        rig.port,
+        "POST",
+        "/restart",
+        &[("Authorization", "Bearer rotated-1")],
+        None,
+    )
+    .await;
+    assert_eq!(restarted.status, 200, "{}", restarted.body);
+    assert_eq!(restarted.json(), json!({ "status": "ok" }));
+    timeout(Duration::from_secs(1), async {
+        while status(next_port, "rotated-2").await != Some(200) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("new port/secret after POST /restart did not come up within 1s");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "restart rebind took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status(next_port, "rotated-1").await, Some(401));
+
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}

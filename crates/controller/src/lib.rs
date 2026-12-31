@@ -36,6 +36,8 @@ const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SESSIONS: usize = 256;
 /// For a request's head, an idle keep-alive wait and a request's body.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound on draining in-flight HTTP responses when the listener reloads.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Opt-in for serving an unauthenticated controller on a non-loopback address.
 const ALLOW_INSECURE_ENV: &str = "CONCORD_ALLOW_INSECURE_CONTROLLER";
 
@@ -62,16 +64,22 @@ pub async fn serve(control: Arc<Control>, stop: CancellationToken) {
                 Ok(targets) => match TcpListener::bind(&targets[..]).await {
                     Ok(listener) => {
                         let tracker = TaskTracker::new();
+                        let draining = stop.child_token();
+                        let _draining_on_drop = draining.clone().drop_guard();
                         let ended = stop.child_token();
                         let _ended_on_drop = ended.clone().drop_guard();
                         let sessions = Tasks::current(tracker.clone(), ended.clone());
                         let moved = tokio::select! {
-                            never = run(control.clone(), listener, &current, sessions) => match never {},
+                            never = run(control.clone(), listener, &current, sessions, draining.clone()) => match never {},
                             changed = settings.changed() => changed.is_ok(),
                             () = stop.cancelled() => false,
                         };
-                        ended.cancel();
+                        draining.cancel();
                         tracker.close();
+                        if moved {
+                            let _ = tokio::time::timeout(DRAIN_TIMEOUT, tracker.wait()).await;
+                        }
+                        ended.cancel();
                         tracker.wait().await;
                         if moved {
                             continue;
@@ -157,12 +165,14 @@ fn listen_address(address: &str) -> String {
     }
 }
 
-/// Accepts until it is dropped; the sessions run on `sessions`.
+/// Accepts until it is dropped; the sessions run on `sessions`, and `draining` asks
+/// HTTP/1.1 connections to finish their in-flight response and close.
 async fn run(
     control: Arc<Control>,
     listener: TcpListener,
     settings: &ControllerSettings,
     sessions: Tasks,
+    draining: CancellationToken,
 ) -> Infallible {
     let local = listener.local_addr().ok();
     if let Some(local) = local {
@@ -175,7 +185,7 @@ async fn run(
     }
     let routes = Arc::new(Routes {
         control,
-        sessions: sessions.clone(),
+        sessions: sessions.with_stop(draining.clone()),
         external_ui: settings.external_ui.clone(),
         external_ui_name: settings.external_ui_name.clone(),
     });
@@ -198,19 +208,32 @@ async fn run(
             }
         };
         backoff = Duration::ZERO;
-        let (routes, secret, cors) = (routes.clone(), secret.clone(), cors.clone());
+        let (routes, secret, cors, draining) = (
+            routes.clone(),
+            secret.clone(),
+            cors.clone(),
+            draining.clone(),
+        );
         sessions.spawn(async move {
             let socket = Guarded::new(socket, Arc::new(slot));
             let service = service_fn(move |request| {
                 let (routes, secret, cors) = (routes.clone(), secret.clone(), cors.clone());
                 async move { Ok::<_, Infallible>(answer(&routes, &secret, &cors, request).await) }
             });
-            let connection = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(CLIENT_TIMEOUT)
-                .serve_connection(TokioIo::new(socket), service)
-                .with_upgrades();
-            let _ = connection.await;
+            let mut connection = std::pin::pin!(
+                http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(CLIENT_TIMEOUT)
+                    .serve_connection(TokioIo::new(socket), service)
+                    .with_upgrades()
+            );
+            tokio::select! {
+                _ = connection.as_mut() => {}
+                () = draining.cancelled() => {
+                    connection.as_mut().graceful_shutdown();
+                    let _ = connection.await;
+                }
+            }
         });
     }
 }

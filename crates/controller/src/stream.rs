@@ -48,9 +48,19 @@ fn encode_json(value: &impl Serialize) -> String {
 /// as a chunked JSON stream.
 pub fn respond(request: Request<Incoming>, frames: Frames, sessions: &Tasks) -> Response<Body> {
     if !is_websocket(request.headers()) {
-        let lines = frames.map(|mut text| {
-            text.push('\n');
-            Ok::<_, Infallible>(Frame::data(Bytes::from(text.into_bytes())))
+        let stop = sessions.child_token();
+        let lines = stream::unfold((frames, stop), |(mut frames, stop)| async move {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => None,
+                next = frames.next() => next.map(|mut text| {
+                    text.push('\n');
+                    (
+                        Ok::<_, Infallible>(Frame::data(Bytes::from(text.into_bytes()))),
+                        (frames, stop),
+                    )
+                }),
+            }
         });
         let mut response = Response::new(StreamBody::new(lines).boxed_unsync());
         response.headers_mut().insert(
