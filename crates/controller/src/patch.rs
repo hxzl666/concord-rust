@@ -403,6 +403,34 @@ mod tests {
             with_mmdb.geox_url.get("mmdb").map(|s| s.as_str()),
             Some("https://x/Country.mmdb")
         );
+
+        let round_trip = patch_params(
+            json!({
+                "geox-url": {
+                    "geo-ip": "",
+                    "mmdb": "https://x/Country.mmdb",
+                    "asn": "https://x/GeoLite2-ASN.mmdb",
+                    "geo-site": "https://x/geosite.dat"
+                }
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(round_trip.geox_url.get("geoip"), None);
+        assert_eq!(round_trip.geox_url.get("geo-ip"), None);
+        assert_eq!(
+            round_trip.geox_url.get("mmdb").map(|s| s.as_str()),
+            Some("https://x/Country.mmdb")
+        );
+        assert_eq!(
+            round_trip.geox_url.get("asn").map(|s| s.as_str()),
+            Some("https://x/GeoLite2-ASN.mmdb")
+        );
+        assert_eq!(
+            round_trip.geox_url.get("geosite").map(|s| s.as_str()),
+            Some("https://x/geosite.dat")
+        );
     }
 
     #[test]

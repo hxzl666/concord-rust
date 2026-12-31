@@ -509,7 +509,7 @@ pub fn configs(state: &GeneralState) -> Value {
         "interface-name": state.interface_name,
         "routing-mark": state.routing_mark,
         "geox-url": {
-            "geo-ip": geo("mmdb"),
+            "geo-ip": "",
             "mmdb": geo("mmdb"),
             "asn": geo("asn"),
             "geo-site": geo("geosite"),
@@ -1203,7 +1203,8 @@ pub(crate) mod tests {
         assert_eq!(body["geox-url"]["geo-site"], "https://x/geosite");
         assert!(body["geox-url"].get("geosite").is_none());
         assert!(body["geox-url"].get("geoip").is_none());
-        assert_eq!(body["geox-url"]["geo-ip"], "https://x/mmdb");
+        assert_eq!(body["geox-url"]["geo-ip"], "");
+        assert_eq!(body["geox-url"]["mmdb"], "https://x/mmdb");
         assert_eq!(body["tun"]["stack"], "gvisor");
         assert!(body["tun"].get("mtu").is_none());
         assert!(body["tun"].get("auto-redirect").is_none());
