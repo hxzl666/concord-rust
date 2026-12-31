@@ -303,6 +303,24 @@ impl Engine {
         Ok(ProfileFile { bytes, home })
     }
 
+    /// As [`Engine::read_profile_file`], also allowing read-only files under `SAFE_PATHS`
+    /// when the process is not elevated.
+    pub async fn read_profile_file_safe(&self, path: String) -> Result<ProfileFile, Failure> {
+        let (home, bytes) = self
+            .read_in_home(move |home| {
+                let mut bytes = Vec::new();
+                home.open_read_safe(&path)
+                    .and_then(|mut file| {
+                        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+                        Ok(bytes)
+                    })
+                    .map_err(|source| (path, source))
+            })
+            .await?;
+        let bytes = bytes.map_err(|(path, source)| Failure::Open { path, source })?;
+        Ok(ProfileFile { bytes, home })
+    }
+
     /// As [`Engine::read_profile_file`], for the file a core was started from, opened in its
     /// caller's scope.
     pub async fn read_started_file(

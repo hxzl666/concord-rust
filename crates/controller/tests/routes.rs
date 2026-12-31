@@ -3247,3 +3247,86 @@ rules:
     rig.stop.cancel();
     rig.served.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn put_configs_accepts_safe_paths_and_force_reloads_controller() {
+    let safe_root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let safe_profile = safe_root.path().join("alt.yaml");
+    let outside_profile = outside.path().join("escape.yaml");
+    std::fs::write(&safe_profile, "mode: global\nrules:\n  - MATCH,DIRECT\n").unwrap();
+    std::fs::write(&outside_profile, "mode: direct\nrules:\n  - MATCH,DIRECT\n").unwrap();
+
+    let rig = Rig::with_profile_and_safe_paths(true, PROFILE, &[safe_root.path()]).await;
+    let working_before = std::fs::read_to_string(rig._dir.path().join("config.yaml")).unwrap();
+
+    // Path under SAFE_PATHS succeeds in-place without overwriting <home>/config.yaml.
+    let ok = rig
+        .call(
+            "PUT",
+            "/configs",
+            Some(json!({ "path": safe_profile.to_string_lossy() })),
+        )
+        .await;
+    assert_eq!(ok.status, 204, "{}", ok.body);
+    assert_eq!(
+        rig.call("GET", "/configs", None).await.json()["mode"],
+        "global"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig._dir.path().join("config.yaml")).unwrap(),
+        working_before
+    );
+
+    // Path outside SAFE_PATHS is rejected with 400.
+    let rejected = rig
+        .call(
+            "PUT",
+            "/configs",
+            Some(json!({ "path": outside_profile.to_string_lossy() })),
+        )
+        .await;
+    assert_eq!(rejected.status, 400, "{}", rejected.body);
+
+    // Symlink inside SAFE_PATHS pointing outside is rejected with 400.
+    #[cfg(unix)]
+    {
+        let link = safe_root.path().join("link.yaml");
+        std::os::unix::fs::symlink(&outside_profile, &link).unwrap();
+        let sym = rig
+            .call(
+                "PUT",
+                "/configs",
+                Some(json!({ "path": link.to_string_lossy() })),
+            )
+            .await;
+        assert_eq!(sym.status, 400, "{}", sym.body);
+    }
+
+    // Without ?force=true, PUT /configs does not rotate the controller secret.
+    let no_force = rig
+        .call(
+            "PUT",
+            "/configs",
+            Some(json!({ "payload": with_controller(PROFILE, rig.port, "ignored-secret") })),
+        )
+        .await;
+    assert_eq!(no_force.status, 204, "{}", no_force.body);
+    assert_eq!(rig.call("GET", "/version", None).await.status, 200);
+
+    // With ?force=true, PUT /configs rotates the controller secret.
+    takes_the_new_secret(&rig, "forced-secret", async {
+        let forced = rig
+            .call(
+                "PUT",
+                "/configs?force=true",
+                Some(json!({ "payload": with_controller(PROFILE, rig.port, "forced-secret") })),
+            )
+            .await;
+        assert_eq!(forced.status, 204, "{}", forced.body);
+    })
+    .await;
+
+    rig.stop.cancel();
+    rig.served.await.unwrap();
+}

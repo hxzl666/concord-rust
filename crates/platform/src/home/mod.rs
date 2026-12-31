@@ -474,7 +474,7 @@ impl HomeDir {
             return self.open_read(path);
         }
         let confined = self.confine_safe_path(path)?;
-        plain::open_read(&confined)
+        plain::open_read_nofollow(&confined)
     }
 
     /// Opens a regular file or directory for reading inside the home directory
