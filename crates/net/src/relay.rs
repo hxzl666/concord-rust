@@ -6,13 +6,19 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use concord_common::stream_buffer::{ReadBufferOptions, StreamBuffer};
-use concord_common::{Attached, BoxStream, Stream};
+use concord_common::{BoxStream, Stream};
 use concord_platform::{SEND_TCP_VECTORED, SplicePipe};
 use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tokio::task::coop::poll_proceed;
-use tokio::time::{Instant, Sleep, sleep};
+use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
+
+mod attach;
+mod timeout;
+
+use attach::{Attach, Handover, attach, poll_attached, report};
+use timeout::RelayDeadline;
 
 // Matches the kernel's UIO_FASTIOV: a bounded batch keeps imported iovecs on its stack.
 const TCP_BATCH_BUFFERS: usize = 8;
@@ -144,6 +150,7 @@ struct Half {
     remaining: usize,
     total: u64,
     need_flush: bool,
+    progressed: bool,
     bulk: Bulk,
 }
 
@@ -158,6 +165,7 @@ impl Half {
             remaining: 0,
             total: 0,
             need_flush: false,
+            progressed: false,
             bulk: Bulk::Unused,
         }
     }
@@ -176,6 +184,14 @@ impl Half {
 
     fn finished(&self) -> bool {
         matches!(self.phase, Phase::Finished)
+    }
+
+    fn half_closed(&self) -> bool {
+        matches!(self.phase, Phase::ReadDone | Phase::Finished)
+    }
+
+    fn take_progress(&mut self) -> bool {
+        std::mem::replace(&mut self.progressed, false)
     }
 
     fn poll_read_vectored(
@@ -210,6 +226,7 @@ impl Half {
                 Ok(0) => return Poll::Ready(Ok(StreamBuffer::default())),
                 Ok(filled) => filled,
             };
+            self.progressed = true;
             for mut buffer in buffers.into_iter().take(slots) {
                 let capacity = buffer.spare_mut().len();
                 let take = filled.min(capacity);
@@ -253,6 +270,7 @@ impl Half {
             if written == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
+            self.progressed = true;
             while written > 0 {
                 let front = self.queued.front_mut().ok_or(io::ErrorKind::InvalidData)?;
                 let consumed = front.len().min(written);
@@ -289,6 +307,7 @@ impl Half {
                     Ok(0) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
                     Ok(moved) => {
                         self.total += moved as u64;
+                        self.progressed = true;
                         meter(moved as u64);
                         return Poll::Ready(Ok(Moved::Some));
                     }
@@ -300,9 +319,12 @@ impl Half {
             match src.try_io(Interest::READABLE, || pipe.fill(src)) {
                 Ok(0) => {
                     self.phase = Phase::ReadDone;
+                    self.progressed = true;
                     return Poll::Ready(Ok(Moved::Eof));
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    self.progressed = true;
+                }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
                 Err(err) if splice_unsupported(&err) => {
                     self.bulk = Bulk::Off;
@@ -338,6 +360,7 @@ impl Half {
     }
 
     fn record_direct_io(&mut self, moved: usize, meter: &dyn Fn(u64)) -> DirectStep {
+        self.progressed = true;
         if moved == 0 {
             self.phase = Phase::ReadDone;
             return DirectStep::Continue;
@@ -407,6 +430,7 @@ impl Half {
         self.remaining = 0;
         self.total += written as u64;
         self.need_flush = true;
+        self.progressed = true;
         meter(written as u64);
         budget.made_progress();
         Poll::Ready(Ok(Step::Progress))
@@ -432,6 +456,7 @@ impl Half {
             .ok_or(io::ErrorKind::InvalidData)?;
         self.total += written as u64;
         self.need_flush = true;
+        self.progressed = true;
         meter(written as u64);
         if self.remaining == 0 {
             if !buffer.is_empty() {
@@ -452,6 +477,7 @@ impl Half {
         // A peer that is already gone cannot be told, and that is not an error.
         ready!(Pin::new(&mut *writer).poll_shutdown(cx)).ok();
         self.phase = Phase::Finished;
+        self.progressed = true;
         Poll::Ready(Ok(Step::Finished))
     }
 
@@ -500,13 +526,17 @@ impl Half {
                 }
                 self.phase = Phase::ReadFailed(err);
             }
-            Poll::Ready(Ok(buffer)) if buffer.is_empty() => self.phase = Phase::ReadDone,
+            Poll::Ready(Ok(buffer)) if buffer.is_empty() => {
+                self.phase = Phase::ReadDone;
+                self.progressed = true;
+            }
             Poll::Ready(Ok(buffer)) => {
                 if !vectored {
                     self.read_was_full = buffer.tailroom() == requirements.rear;
                 }
                 self.remaining = buffer.len();
                 self.buffer = Some(buffer);
+                self.progressed = true;
             }
         }
         Poll::Ready(Ok(()))
@@ -570,181 +600,81 @@ impl Half {
     }
 }
 
-enum Attach {
-    Taken(Box<dyn Attached>, bool),
-    NotNow,
-    Never,
+struct CopyState {
+    up: Half,
+    down: Half,
+    deadline: RelayDeadline,
+    first_finished: Option<Direction>,
 }
 
-/// Hands the bare socket on one side to the user-space stack on the other; the flag says
-/// whether the stack is `a`.
-fn attach(a: &mut Option<BoxStream>, b: &mut Option<BoxStream>) -> Attach {
-    let (stack, original, stack_first) = if b.as_deref().and_then(Stream::tcp).is_some() {
-        (a, b, true)
-    } else if a.as_deref().and_then(Stream::tcp).is_some() {
-        (b, a, false)
-    } else {
-        return Attach::NotNow;
-    };
-    let Some(stack) = stack.as_deref_mut() else {
-        return Attach::NotNow;
-    };
-    let Some(direct) = stack.direct() else {
-        return Attach::NotNow;
-    };
-    let Some(stream) = original.take() else {
-        return Attach::NotNow;
-    };
-    let socket = match stream.into_tcp() {
-        Ok(socket) => socket,
-        Err(stream) => {
-            *original = Some(stream);
-            return Attach::Never;
+impl CopyState {
+    fn new() -> Self {
+        Self {
+            up: Half::new(),
+            down: Half::new(),
+            deadline: RelayDeadline::new(),
+            first_finished: None,
         }
-    };
-    let copy = match duplicate(socket.stream()) {
-        Ok(copy) => copy,
-        Err(_) => {
-            *original = Some(Box::new(socket));
-            return Attach::Never;
-        }
-    };
-    let mut copy = Some(socket.share_guard(copy));
-    if let Some(handle) = direct.attach_owned(&mut copy) {
-        debug_assert!(copy.is_none(), "accepted attachments take the socket");
-        return Attach::Taken(handle, stack_first);
     }
-    *original = Some(Box::new(socket));
-    Attach::Never
-}
 
-fn duplicate(socket: &tokio::net::TcpStream) -> io::Result<tokio::net::TcpStream> {
-    let copy = crate::duplicate_tcp_std(socket)?;
-    copy.set_nonblocking(true)?;
-    tokio::net::TcpStream::from_std(copy)
-}
-
-struct Handover {
-    handle: Box<dyn Attached>,
-    stack_first: bool,
-    /// Upload and download the copy path moved before the stack took the socket.
-    base: (u64, u64),
-}
-
-/// What an attached connection moved since the last report, as upload and download.
-fn report(handover: &Handover, up: &mut Half, down: &mut Half, meter: &dyn Meter) -> bool {
-    let (to_socket, from_socket) = handover.handle.moved();
-    let (moved_up, moved_down) = if handover.stack_first {
-        (to_socket, from_socket)
-    } else {
-        (from_socket, to_socket)
-    };
-    let (upload, download) = (handover.base.0 + moved_up, handover.base.1 + moved_down);
-    let (new_up, new_down) = (
-        upload.saturating_sub(up.total),
-        download.saturating_sub(down.total),
-    );
-    if new_up > 0 {
-        meter.on_upload(new_up);
-    }
-    if new_down > 0 {
-        meter.on_reported_download(new_down);
-    }
-    up.total = upload;
-    down.total = download;
-    new_up > 0 || new_down > 0
-}
-
-/// Copies both ways until both sides have closed. When one side reaches EOF its
-/// write half is shut down on the other stream, and the other direction runs until its own EOF.
-pub async fn relay(
-    a: BoxStream,
-    b: BoxStream,
-    meter: &dyn Meter,
-    cancel: &CancellationToken,
-) -> RelayOutcome {
-    let (mut a, mut b) = (Some(a), Some(b));
-    let (mut up, mut down) = (Half::new(), Half::new());
-    let mut cancelled = pin!(cancel.cancelled());
-    let on_upload = |bytes| meter.on_upload(bytes);
-    let on_download = |bytes| meter.on_download(bytes);
-    let mut attached: Option<Handover> = None;
-    let mut attach_off = false;
-    let mut ticker: Option<Pin<Box<Sleep>>> = None;
-    let mut first_finished = None;
-
-    let end = poll_fn(|cx| {
-        if cancelled.as_mut().poll(cx).is_ready() {
-            if let Some(handover) = attached.as_ref() {
-                report(handover, &mut up, &mut down, meter);
-            }
-            return Poll::Ready(RelayEnd::Cancelled);
-        }
-        if attached.is_none() && !attach_off && up.idle() && down.idle() {
-            match attach(&mut a, &mut b) {
-                Attach::Taken(handle, stack_first) => {
-                    attached = Some(Handover {
-                        handle,
-                        stack_first,
-                        base: (up.total, down.total),
-                    });
-                }
-                Attach::NotNow => {}
-                Attach::Never => attach_off = true,
-            }
-        }
-        if let Some(handover) = attached.as_mut() {
-            let done = handover.handle.poll_done(cx);
-            report(handover, &mut up, &mut down, meter);
-            match done {
-                Poll::Ready(Ok(())) => return Poll::Ready(RelayEnd::Eof),
-                Poll::Ready(Err(err)) => return Poll::Ready(RelayEnd::Error(err)),
-                Poll::Pending => {}
-            }
-            let tick = ticker.get_or_insert_with(|| Box::pin(sleep(ATTACHED_REPORT)));
-            while tick.as_mut().poll(cx).is_ready() {
-                tick.as_mut().reset(Instant::now() + ATTACHED_REPORT);
-            }
-            return Poll::Pending;
-        }
-        let a = a.as_deref_mut().expect("copy retains its first stream");
-        let b = b.as_deref_mut().expect("copy retains its second stream");
+    fn poll_streams(
+        &mut self,
+        cx: &mut Context<'_>,
+        a: &mut dyn Stream,
+        b: &mut dyn Stream,
+        meter: &dyn Meter,
+    ) -> Poll<RelayEnd> {
+        let on_upload = |bytes| meter.on_upload(bytes);
+        let on_download = |bytes| meter.on_download(bytes);
         // A socket on either side takes a unit of the task's budget on every ready poll, so
         // the relay yields where tokio does. Only legs that never touch one charge here, as
         // `tokio::io::copy` would: a deferred wake, unlike `wake_by_ref`, does not wake an
         // idle worker.
         let charges_itself = a.tcp().is_some() || b.tcp().is_some();
+        let mut had_activity = false;
         loop {
             let budget = if charges_itself {
                 None
             } else if let Poll::Ready(budget) = poll_proceed(cx) {
                 Some(budget)
             } else {
+                if had_activity {
+                    self.deadline.note_activity();
+                }
+                if let Some(err) = self.deadline.check_half_closed_expired() {
+                    return Poll::Ready(RelayEnd::Error(err));
+                }
                 return Poll::Pending;
             };
             let mut progressed = false;
-            if !up.finished() {
-                match up.poll(cx, &mut *a, &mut *b, &on_upload) {
+            if !self.up.finished() {
+                match self.up.poll(cx, a, b, &on_upload) {
                     Poll::Ready(Err(err)) => return Poll::Ready(RelayEnd::Error(err)),
                     Poll::Ready(Ok(Step::Progress)) => progressed = true,
                     Poll::Ready(Ok(Step::Finished)) => {
-                        first_finished.get_or_insert(Direction::Upload);
+                        self.first_finished.get_or_insert(Direction::Upload);
                     }
                     Poll::Pending => {}
                 }
             }
-            if !down.finished() {
-                match down.poll(cx, &mut *b, &mut *a, &on_download) {
+            if !self.down.finished() {
+                match self.down.poll(cx, b, a, &on_download) {
                     Poll::Ready(Err(err)) => return Poll::Ready(RelayEnd::Error(err)),
                     Poll::Ready(Ok(Step::Progress)) => progressed = true,
                     Poll::Ready(Ok(Step::Finished)) => {
-                        first_finished.get_or_insert(Direction::Download);
+                        self.first_finished.get_or_insert(Direction::Download);
                     }
                     Poll::Pending => {}
                 }
             }
-            if up.finished() && down.finished() {
+            if self.up.take_progress() | self.down.take_progress() {
+                had_activity = true;
+            }
+            if self.up.finished() && self.down.finished() {
                 return Poll::Ready(RelayEnd::Eof);
+            }
+            if self.up.half_closed() || self.down.half_closed() {
+                self.deadline.mark_half_closed();
             }
             if !progressed {
                 break;
@@ -753,15 +683,75 @@ pub async fn relay(
                 budget.made_progress();
             }
         }
+        if had_activity {
+            self.deadline.note_activity();
+        }
+        if let Some(err) = self.deadline.poll_timeout(cx) {
+            return Poll::Ready(RelayEnd::Error(err));
+        }
         Poll::Pending
+    }
+}
+
+/// Copies both ways until both sides have closed. When one side reaches EOF its
+/// write half is shut down on the other stream, and the other direction runs until its own EOF
+/// or the half-close drain deadline expires.
+pub async fn relay(
+    a: BoxStream,
+    b: BoxStream,
+    meter: &dyn Meter,
+    cancel: &CancellationToken,
+) -> RelayOutcome {
+    let (mut a, mut b) = (Some(a), Some(b));
+    let mut state = CopyState::new();
+    let mut cancelled = pin!(cancel.cancelled());
+    let mut attached: Option<Handover> = None;
+    let mut attach_off = false;
+    let mut ticker: Option<Pin<Box<Sleep>>> = None;
+
+    let end = poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            if let Some(handover) = attached.as_ref() {
+                report(handover, &mut state.up, &mut state.down, meter);
+            }
+            return Poll::Ready(RelayEnd::Cancelled);
+        }
+        if attached.is_none() && !attach_off && state.up.idle() && state.down.idle() {
+            match attach(&mut a, &mut b) {
+                Attach::Taken(handle, stack_first) => {
+                    state.deadline.disarm_sleep();
+                    attached = Some(Handover {
+                        handle,
+                        stack_first,
+                        base: (state.up.total, state.down.total),
+                    });
+                }
+                Attach::NotNow => {}
+                Attach::Never => attach_off = true,
+            }
+        }
+        if let Some(handover) = attached.as_mut() {
+            return poll_attached(
+                cx,
+                handover,
+                &mut state.up,
+                &mut state.down,
+                meter,
+                &mut ticker,
+                &mut state.deadline,
+            );
+        }
+        let a = a.as_deref_mut().expect("copy retains its first stream");
+        let b = b.as_deref_mut().expect("copy retains its second stream");
+        state.poll_streams(cx, a, b, meter)
     })
     .await;
 
     RelayOutcome {
-        upload: up.total,
-        download: down.total,
+        upload: state.up.total,
+        download: state.down.total,
         end,
-        first_finished,
+        first_finished: state.first_finished,
     }
 }
 
