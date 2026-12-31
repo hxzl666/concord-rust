@@ -30,7 +30,8 @@ authentication settings. An incomplete pair with client authentication settings 
 With the top-level boolean `ipv6: false`, both leave a valid `tun.inet6-address` list unused. A numeric `ipv6: 0` still triggers a
 desktop warning because mihomo rejects it. A malformed prefix still triggers a desktop warning.
 
-A boolean `tun.auto-redirect` is always `info`. On Linux it changes how TCP is forwarded. The two
+`tun.auto-redirect: false` is `info`, while `tun.auto-redirect: true` warns (`tun_unsupported`)
+because on Linux it changes how TCP is forwarded. The two
 route set lists warn only on desktop Linux with both `auto-route` and `auto-redirect` enabled.
 Desktop Linux also warns for any nonempty MAC, UID range or port range list. mihomo parses these
 before deciding which filters to apply. Other platforms report string lists at `info`. Concord does
@@ -284,12 +285,16 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `geo-update-interval` `<= 0` / exceeding `u32::MAX`) is refused with `400` and nothing in it is applied (RPC
   `config.patch` rejects invalid `geo-update-interval` with `invalid_params`). When a host owns the core, a `tun`
   object still refuses the whole patch. If a live `tun` change fails to start or recreate the device, Concord rolls
-  back the patched TUN parameters and sets `tun.enable` to `false`. `geox-url.geo-ip`/`geoip` is ignored with a warning
-  without overwriting `mmdb` (`GeoIP.dat` is not read); `geox-url.geo-site` is accepted as `geosite`.
-- `PUT /configs` reads a `path` only inside the home directory; `SAFE_PATHS` is not read for `PUT /configs`
-  (unlike read-only providers, certificates and `external-ui`). A `path` profile, or with neither key the file
-  `concord run` started with, is loaded in place without overwriting `<home>/config.yaml`; a `payload` replaces
-  `<home>/config.yaml` once it validates, and later reloads read the payload back from there.
+  back the patched TUN parameters and sets `tun.enable` to `false`. A non-empty `geox-url.geo-ip`/`geoip` is ignored
+  with a warning without overwriting `mmdb` (`GeoIP.dat` is not read), while an empty string is ignored silently so
+  round-tripping `GET /configs` produces no warning; `geox-url.geo-site` is accepted as `geosite`.
+- `PUT /configs` reads a `path` inside the home directory or, when unprivileged, a `SAFE_PATHS` root (read-only,
+  forbidding symlinks and `..` traversal, as with providers, certificates and `external-ui`). A `path` profile, or
+  with neither key the file `concord run` started with, is loaded in place without overwriting `<home>/config.yaml`;
+  a `payload` replaces `<home>/config.yaml` once it validates, and later reloads read the payload back from there.
+  Passing `?force=true` also reapplies controller settings (`external-controller`, `secret`, `external-ui` and CORS)
+  from the reloaded profile, still subject to CLI and environment overrides, and drains in-flight HTTP responses
+  gracefully before rebinding.
 - Connection `id`s are UUID-shaped, derived deterministically from the internal number (version and variant bits
   set as mihomo's `uuid.New()` writes) and reversible: `DELETE /connections/:id` accepts that UUID form and the
   legacy decimal form.
@@ -304,11 +309,14 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `?offset=&limit=` like mihomo (absolute `index`, `limit <= 0` means all remaining); unparsable values are treated
   as absent, as mihomo's `Atoi` is ignored.
 - `GET /configs` carries the display switches mihomo has (`etag-support: true`, `geodata-mode: false`,
-  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geo-ip`, `mmdb`, `asn` and
-  `geo-site`, and a `tun` object with `stack: "gvisor"` (`mtu` and `strict-route` appear only when set, as mihomo's `omitempty` writes them); a `PATCH /configs` ignores any `tun.stack`. The `tun` object
-  otherwise carries `enable`, `device`, `dns-hijack`, `auto-route` and `auto-detect-interface` (omitting mihomo's
-  default TUN addresses, `recvmsgx` and `processors-per-channel`). Other settings Concord does not have keep
-  mihomo's zero values.
+  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geo-ip` (empty string, since
+  `GeoIP.dat` is not read), `mmdb`, `asn` and `geo-site`, and a `tun` object with `stack: "gvisor"`; a
+  `PATCH /configs` ignores any `tun.stack`. The `tun` object carries `enable`, `device`, `dns-hijack`, `auto-route`
+  and `auto-detect-interface`, plus `mtu`, `strict-route`, `route-address`, `route-exclude-address`,
+  `congestion-controller`, `udp-timeout`, `disable-icmp-forwarding`, `include-interface`, `exclude-interface`,
+  `include-uid`, `exclude-uid`, `exclude-src-port` and `exclude-dst-port` when set (as mihomo's `omitempty` writes
+  them), omitting mihomo's default TUN addresses, `recvmsgx` and `processors-per-channel`. Other settings Concord does
+  not have keep mihomo's zero values.
 - An empty `authentication`, `skip-auth-prefixes`, `lan-allowed-ips`, `lan-disallowed-ips` or `tun.dns-hijack` in
   `GET /configs` is `null`, as a mihomo nil slice is. `connections` with none open is `[]`.
 - A controller bound to a non-loopback address (`0.0.0.0`, `:9090`, `::`, or a LAN address) with no `secret` is
@@ -558,7 +566,8 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   So `dns-mode: disabled` with `auto-route` gets a warning on desktop platforms.
   The keys that narrow what the TUN captures by package, Android user, uid range, port range, MAC address or route
   set, and `inet6-address` and `loopback-address`, are ignored. The report warns for address changes and capture filters
-  as described above. A boolean `auto-redirect` is ignored at `info`. An app that embeds Concord picks the apps
+  as described above. `auto-redirect: true` warns (`tun_unsupported`), while `auto-redirect: false` is ignored at
+  `info`. An app that embeds Concord picks the apps
   that go through its TUN itself.
 - **DNS:** a `dhcp://<interface>` upstream reads the interface's DHCP-learned DNS servers from the OS
   instead of running a DHCP exchange or binding its socket to the interface: it takes the first non-loopback
@@ -573,7 +582,6 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 - **Accepted without effect:** `inbound-tfo` (a non-empty value is noted at `info`).
 - **Deprecated fingerprint names:** `chrome_psk`, the other `chrome_*` variants and `randomized` are read as `chrome`
   and `random`, noted at `info`.
-- **TProxy UDP** does not carry DSCP.
 - **MITM:** `cron` scripts are not exercised end to end; WebSocket over HTTP/2, reclaiming upstream connections after
   90 s idle, and a per-chunk limit against zip bombs are not implemented. Body rewrites run on the blocking pool and
   give up after 5 s (the Surge script default), leaving the body as it came; a jq filter that never ends, such as
