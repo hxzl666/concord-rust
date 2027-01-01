@@ -85,6 +85,10 @@ pub struct ControllerSettings {
     pub cors: ControllerCors,
     pub external_ui: String,
     pub external_ui_name: String,
+    /// Bumped on every profile load that opens the TLS listener, so the
+    /// listeners rebind and the certificate files are re-read even when the
+    /// profile names the same paths as before.
+    pub generation: u64,
 }
 
 impl std::fmt::Debug for ControllerSettings {
@@ -101,6 +105,7 @@ impl std::fmt::Debug for ControllerSettings {
             .field("cors", &self.cors)
             .field("external_ui", &self.external_ui)
             .field("external_ui_name", &self.external_ui_name)
+            .field("generation", &self.generation)
             .finish()
     }
 }
@@ -231,13 +236,16 @@ impl Control {
         }
     }
 
-    fn set_external_controller(&self, next: ControllerSettings) {
+    fn set_external_controller(&self, mut next: ControllerSettings, profile_load: bool) {
         self.engine.set_rule_stats_enabled(
             !next.address.is_empty()
                 || !next.tls_address.is_empty()
                 || !next.unix_address.is_empty(),
         );
         self.controller.send_if_modified(|current| {
+            if profile_load && !next.tls_address.is_empty() {
+                next.generation = current.generation.wrapping_add(1);
+            }
             if *current == next {
                 return false;
             }

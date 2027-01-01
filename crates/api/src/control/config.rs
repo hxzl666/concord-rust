@@ -339,39 +339,43 @@ impl Control {
                 self.bus.gate().set_level(general.log_level);
                 if loads {
                     let overrides = lock(&self.controller_overrides).clone();
-                    self.set_external_controller(ControllerSettings {
-                        address: overrides
-                            .address
-                            .unwrap_or_else(|| general.external_controller.clone()),
-                        tls_address: overrides
-                            .tls_address
-                            .unwrap_or_else(|| general.external_controller_tls.clone()),
-                        unix_address: overrides
-                            .unix_address
-                            .unwrap_or_else(|| general.external_controller_unix.clone()),
-                        routing_mark: overrides
-                            .routing_mark
-                            .unwrap_or(general.external_controller_routing_mark),
-                        doh_path: general.external_doh_server.clone(),
-                        tls: ControllerTls {
-                            certificate: tls.certificate.clone(),
-                            private_key: tls.private_key.clone(),
-                            client_auth_type: tls.client_auth_type.clone(),
-                            client_auth_cert: tls.client_auth_cert.clone(),
-                            ech_key: tls.ech_key.clone(),
+                    self.set_external_controller(
+                        ControllerSettings {
+                            address: overrides
+                                .address
+                                .unwrap_or_else(|| general.external_controller.clone()),
+                            tls_address: overrides
+                                .tls_address
+                                .unwrap_or_else(|| general.external_controller_tls.clone()),
+                            unix_address: overrides
+                                .unix_address
+                                .unwrap_or_else(|| general.external_controller_unix.clone()),
+                            routing_mark: overrides
+                                .routing_mark
+                                .unwrap_or(general.external_controller_routing_mark),
+                            doh_path: general.external_doh_server.clone(),
+                            tls: ControllerTls {
+                                certificate: tls.certificate.clone(),
+                                private_key: tls.private_key.clone(),
+                                client_auth_type: tls.client_auth_type.clone(),
+                                client_auth_cert: tls.client_auth_cert.clone(),
+                                ech_key: tls.ech_key.clone(),
+                            },
+                            home: self
+                                .engine
+                                .home()
+                                .map(|home| home.root().to_path_buf())
+                                .unwrap_or_default(),
+                            secret: overrides.secret.unwrap_or_else(|| general.secret.clone()),
+                            cors: general.external_controller_cors.clone(),
+                            external_ui: overrides
+                                .external_ui
+                                .unwrap_or_else(|| general.external_ui.clone()),
+                            external_ui_name: general.external_ui_name.clone(),
+                            generation: 0,
                         },
-                        home: self
-                            .engine
-                            .home()
-                            .map(|home| home.root().to_path_buf())
-                            .unwrap_or_default(),
-                        secret: overrides.secret.unwrap_or_else(|| general.secret.clone()),
-                        cors: general.external_controller_cors.clone(),
-                        external_ui: overrides
-                            .external_ui
-                            .unwrap_or_else(|| general.external_ui.clone()),
-                        external_ui_name: general.external_ui_name.clone(),
-                    });
+                        true,
+                    );
                 } else {
                     self.adopt_host_controller(host);
                 }
@@ -531,7 +535,7 @@ impl Control {
         if let Some(cors) = external_controller_cors {
             next.cors = ControllerCors::or_defaults(cors.allow_origins, cors.allow_private_network);
         }
-        self.set_external_controller(next);
+        self.set_external_controller(next, false);
     }
 
     pub(super) async fn config_general(&self, _params: Empty) -> Result<GeneralState, ApiError> {
