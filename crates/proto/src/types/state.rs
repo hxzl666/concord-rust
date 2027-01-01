@@ -22,6 +22,10 @@ dto! {
         pub auto_detect_interface: bool,
         pub dns_hijack: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub inet4_address: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub inet6_address: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub route_address: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub route_exclude_address: Vec<String>,

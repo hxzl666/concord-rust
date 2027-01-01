@@ -160,6 +160,8 @@ pub struct TunView {
     pub auto_route: bool,
     pub auto_detect_interface: bool,
     pub dns_hijack: Vec<String>,
+    pub inet4_address: Vec<String>,
+    pub inet6_address: Vec<String>,
     pub route_address: Vec<String>,
     pub route_exclude_address: Vec<String>,
     pub mtu: u32,

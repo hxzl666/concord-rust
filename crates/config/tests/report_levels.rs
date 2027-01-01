@@ -232,7 +232,6 @@ fn tun_address_keys_and_redirect_warn() {
     let text = "tun:\n  enable: true\n  inet6-address: ['fdfe::1/126']\n  auto-redirect: true\n  \
                 loopback-address: ['10.7.0.1']\n  auto-redirect-input-mark: 1\n  iproute2-table-index: 9\n";
     for path in [
-        "tun.inet6-address",
         "tun.loopback-address",
         "tun.auto-redirect",
         "tun.auto-redirect-input-mark",

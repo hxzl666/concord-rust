@@ -202,6 +202,11 @@ const SAMPLES: &[(&str, &str)] = &[
     ("tun.exclude-uid", "tun: {exclude-uid: [1000]}"),
     ("tun.exclude-src-port", "tun: {exclude-src-port: [5000]}"),
     ("tun.exclude-dst-port", "tun: {exclude-dst-port: [5000]}"),
+    ("tun.inet4-address", "tun: {inet4-address: [198.18.0.1/30]}"),
+    (
+        "tun.inet6-address",
+        "tun: {inet6-address: [\"fdfe:dcba:9876::1/126\"]}",
+    ),
     (
         "tun.inet4-route-address",
         "tun: {inet4-route-address: [10.0.0.0/8]}",

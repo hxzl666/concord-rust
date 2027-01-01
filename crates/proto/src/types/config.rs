@@ -186,6 +186,10 @@ dto! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub dns_hijack: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub inet4_address: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub inet6_address: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub route_address: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub route_exclude_address: Option<Vec<String>>,

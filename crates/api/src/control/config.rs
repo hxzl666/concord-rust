@@ -398,6 +398,8 @@ impl Control {
                         auto_route: tun.auto_route,
                         auto_detect_interface: tun.auto_detect_interface,
                         dns_hijack: tun.dns_hijack,
+                        inet4_address: prefixes(tun.inet4_address)?,
+                        inet6_address: prefixes(tun.inet6_address)?,
                         route_address: prefixes(tun.route_address)?,
                         route_exclude_address: prefixes(tun.route_exclude_address)?,
                         mtu: tun.mtu,

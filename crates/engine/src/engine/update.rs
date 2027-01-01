@@ -20,6 +20,8 @@ pub struct TunPatch {
     pub auto_route: Option<bool>,
     pub auto_detect_interface: Option<bool>,
     pub dns_hijack: Option<Vec<String>>,
+    pub inet4_address: Option<Vec<IpCidr>>,
+    pub inet6_address: Option<Vec<IpCidr>>,
     pub route_address: Option<Vec<IpCidr>>,
     pub route_exclude_address: Option<Vec<IpCidr>>,
     pub mtu: Option<u32>,
@@ -468,6 +470,12 @@ fn apply_tun_patch(tun: &mut concord_config::tun::TunConfig, patch: TunPatch) {
     }
     if let Some(hijack) = patch.dns_hijack {
         tun.dns_hijack = hijack;
+    }
+    if let Some(addresses) = patch.inet4_address {
+        tun.inet4_address = addresses;
+    }
+    if let Some(addresses) = patch.inet6_address {
+        tun.inet6_address = addresses;
     }
     if let Some(routes) = patch.route_address {
         tun.route_address = routes;

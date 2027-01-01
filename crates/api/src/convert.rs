@@ -475,6 +475,8 @@ pub fn general_state(view: GeneralView) -> GeneralState {
             auto_route: view.tun.auto_route,
             auto_detect_interface: view.tun.auto_detect_interface,
             dns_hijack: view.tun.dns_hijack,
+            inet4_address: view.tun.inet4_address,
+            inet6_address: view.tun.inet6_address,
             route_address: view.tun.route_address,
             route_exclude_address: view.tun.route_exclude_address,
             mtu: view.tun.mtu,

@@ -108,8 +108,8 @@ fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
             EVERYWHERE,
         ),
         Cause::TunAddress => (
-            "tun:\n  inet6-address: ['fdfe::1/126']\n",
-            "tun.inet6-address",
+            "tun:\n  loopback-address: ['10.7.0.1']\n",
+            "tun.loopback-address",
             DESKTOP,
         ),
         Cause::TunInvalid => ("tun: {auto-redirect: bad}", "tun.auto-redirect", EVERYWHERE),
@@ -138,7 +138,7 @@ fn every_cause_warns_only_where_mihomo_does_what_was_asked() {
 #[test]
 fn each_tun_key_warns_where_mihomo_reads_it() {
     let table: [(&[Platform], &[&str]); 4] = [
-        (DESKTOP, &["inet6-address", "loopback-address"]),
+        (DESKTOP, &["loopback-address"]),
         (EVERYWHERE, &["auto-redirect", "endpoint-independent-nat"]),
         // `auto-route` defaults on, so a custom table index is read past on Linux;
         // the redirect mark is only read with `auto-redirect`, which this profile lacks.
@@ -244,9 +244,21 @@ fn a_client_ca_skips_a_partial_tls_pair_even_if_insecure_is_allowed() {
 }
 
 #[test]
-fn an_inet6_address_with_ipv6_off_is_info() {
-    let text = "ipv6: false\ntun: {inet6-address: ['fdfe::1/126'], loopback-address: [10.0.0.1]}\n";
-    assert_warns_on(text, "unsupported_key", "tun.inet6-address", NOWHERE);
+fn tun_inet_addresses_are_read_not_reported() {
+    let text = "ipv6: false\ntun: {inet4-address: ['198.18.0.1/30'], inet6-address: ['fdfe::1/126'], loopback-address: [10.0.0.1]}\n";
+    for platform in Platform::ALL {
+        let profile = loaded(text, platform);
+        assert_eq!(profile.tun.inet4_address.len(), 1);
+        assert_eq!(profile.tun.inet6_address.len(), 1);
+        assert!(
+            profile
+                .warnings()
+                .iter()
+                .all(|w| !w.path().contains("inet")),
+            "{:?}",
+            profile.warnings()
+        );
+    }
     assert_warns_on(text, "unsupported_key", "tun.loopback-address", DESKTOP);
 }
 
@@ -320,22 +332,14 @@ fn an_excluded_route_set_without_redirect_is_info() {
 }
 
 #[test]
-fn tun_non_boolean_ipv6_keeps_the_desktop_warning() {
-    for ipv6 in ["0", "'false'", "'0'"] {
-        let text = format!("ipv6: {ipv6}\ntun: {{inet6-address: ['fdfe::1/126']}}\n");
-        assert_warns_on(&text, "unsupported_key", "tun.inet6-address", DESKTOP);
-    }
-}
-
-#[test]
-fn tun_invalid_prefixes_warn_even_with_ipv6_off() {
-    for value in [
-        "['not-a-prefix']",
-        "['fdfe::1/126', 'fdfe::2/129']",
-        "'fdfe::1/126'",
+fn tun_invalid_inet_addresses_fail_the_load() {
+    for text in [
+        "tun: {inet6-address: ['not-a-prefix']}\n",
+        "tun: {inet6-address: ['fdfe::1/126', 'fdfe::2/129']}\n",
+        "tun: {inet6-address: ['10.0.0.1/30']}\n",
+        "tun: {inet4-address: ['fdfe::1/126']}\n",
     ] {
-        let text = format!("ipv6: false\ntun: {{inet6-address: {value}}}\n");
-        assert_warns_on(&text, "unsupported_key", "tun.inet6-address", DESKTOP);
+        assert!(load_str(text, &LoadOptions::default()).is_err(), "{text}");
     }
 }
 

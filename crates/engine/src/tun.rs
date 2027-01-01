@@ -154,11 +154,18 @@ pub(crate) fn options_of(config: &TunConfig, inet4: Option<Prefix>, ipv6: bool) 
         } else {
             config.mtu
         },
-        inet4_address: inet4.into_iter().collect(),
-        inet6_address: Prefix::parse(DEFAULT_INET6)
-            .filter(|_| ipv6)
-            .into_iter()
-            .collect(),
+        inet4_address: if config.inet4_address.is_empty() {
+            inet4.into_iter().collect()
+        } else {
+            prefixes(&config.inet4_address)
+        },
+        inet6_address: if !ipv6 {
+            Vec::new()
+        } else if config.inet6_address.is_empty() {
+            Prefix::parse(DEFAULT_INET6).into_iter().collect()
+        } else {
+            prefixes(&config.inet6_address)
+        },
         auto_route: config.auto_route,
         strict_route: config.strict_route,
         route_address: prefixes(&config.route_address),

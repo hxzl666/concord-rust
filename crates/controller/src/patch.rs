@@ -115,6 +115,8 @@ impl Patch {
                         auto_route: tun.auto_route,
                         auto_detect_interface: tun.auto_detect_interface,
                         dns_hijack: tun.dns_hijack,
+                        inet4_address: tun.inet4_address,
+                        inet6_address: tun.inet6_address,
                         route_address: tun.route_address,
                         route_exclude_address: tun.route_exclude_address,
                         mtu: tun.mtu,
@@ -149,6 +151,8 @@ fn tun_present(tun: &Tun) -> bool {
         || tun.auto_route.is_some()
         || tun.auto_detect_interface.is_some()
         || tun.dns_hijack.is_some()
+        || tun.inet4_address.is_some()
+        || tun.inet6_address.is_some()
         || tun.route_address.is_some()
         || tun.route_exclude_address.is_some()
         || tun.mtu.is_some()
@@ -172,6 +176,8 @@ struct Tun {
     auto_route: Option<bool>,
     auto_detect_interface: Option<bool>,
     dns_hijack: Option<Vec<String>>,
+    inet4_address: Option<Vec<IpCidr>>,
+    inet6_address: Option<Vec<IpCidr>>,
     route_address: Option<Vec<IpCidr>>,
     route_exclude_address: Option<Vec<IpCidr>>,
     mtu: Option<u32>,
@@ -205,6 +211,8 @@ impl ObjectFields for Tun {
             "auto-route" => self.auto_route = fields.next_value()?,
             "auto-detect-interface" => self.auto_detect_interface = fields.next_value()?,
             "dns-hijack" => self.dns_hijack = fields.next_value()?,
+            "inet4-address" => self.inet4_address = read_prefixes(fields)?,
+            "inet6-address" => self.inet6_address = read_prefixes(fields)?,
             "route-address" => self.route_address = read_prefixes(fields)?,
             "route-exclude-address" => self.route_exclude_address = read_prefixes(fields)?,
             "mtu" => self.mtu = fields.next_value()?,

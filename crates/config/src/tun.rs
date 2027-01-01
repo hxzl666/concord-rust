@@ -15,6 +15,8 @@ pub struct TunConfig {
     pub auto_route: bool,
     pub auto_detect_interface: bool,
     pub dns_hijack: Vec<String>,
+    pub inet4_address: Vec<IpCidr>,
+    pub inet6_address: Vec<IpCidr>,
     pub route_address: Vec<IpCidr>,
     pub route_exclude_address: Vec<IpCidr>,
     pub strict_route: bool,
@@ -50,6 +52,16 @@ fn routes(f: &mut Fields<'_>, key: &str, inet4: &str, inet6: &str) -> Result<Vec
     Ok(out)
 }
 
+fn addresses(f: &mut Fields<'_>, key: &str, v6: bool) -> Result<Vec<IpCidr>> {
+    let out = cidrs(f, key)?;
+    if out.iter().any(|cidr| cidr.addr.is_ipv6() != v6) {
+        return Err(crate::error::ConfigError::new(format!(
+            "tun.{key}: address family does not match the key"
+        )));
+    }
+    Ok(out)
+}
+
 fn narrow<T: TryFrom<i128>>(values: Vec<i128>) -> Vec<T> {
     values
         .into_iter()
@@ -78,18 +90,12 @@ fn ignored(key: &str, value: &Value, tun: &TunConfig, raw: &RawConfig) -> Notice
     );
     let redirect = tun.auto_route && raw.tun.get("auto-redirect") == Some(&Value::Bool(true));
     let list = |valid: fn(&Value) -> bool| value.as_array().is_some_and(|v| v.iter().all(valid));
-    let prefix = |v: &Value| v.as_str().and_then(IpCidr::parse).is_some();
     let (kind, text) = match key {
         // These move what the TUN captures too, but there the host picks the apps.
         "include-package" | "exclude-package" | "include-android-user" => (
             info,
             "key is not supported by this core and is ignored, so the TUN captures other apps than the profile says; an app that embeds the core picks the apps itself",
         ),
-        "inet6-address"
-            if raw.general.get("ipv6") != Some(&Value::Bool(false)) || !list(prefix) =>
-        {
-            address
-        }
         "loopback-address" => address,
         "auto-redirect" if !value.is_boolean() => invalid,
         "auto-redirect" if value == &Value::Bool(true) => (
@@ -154,6 +160,8 @@ impl TunConfig {
             auto_route: f.boolean("auto-route")?,
             auto_detect_interface: f.boolean("auto-detect-interface")?,
             dns_hijack: f.strings("dns-hijack")?,
+            inet4_address: addresses(&mut f, "inet4-address", false)?,
+            inet6_address: addresses(&mut f, "inet6-address", true)?,
             route_address: routes(
                 &mut f,
                 "route-address",

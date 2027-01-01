@@ -165,6 +165,18 @@ impl Engine {
                 auto_route: applied.tun.auto_route,
                 auto_detect_interface: applied.tun.auto_detect_interface,
                 dns_hijack: applied.tun.dns_hijack.clone(),
+                inet4_address: applied
+                    .tun
+                    .inet4_address
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                inet6_address: applied
+                    .tun
+                    .inet6_address
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
                 route_address: applied
                     .tun
                     .route_address
