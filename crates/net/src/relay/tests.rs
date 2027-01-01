@@ -1955,6 +1955,89 @@ async fn a_half_closed_connection_keeps_trickling_until_the_peer_closes() {
     );
 }
 
+/// The EOF side closed outright, not half-closed: the first byte trickled to it
+/// draws a reset, the close watch fires, and the relay ends at once instead of
+/// waiting for a later trickle to fail or for the idle timeout each trickle
+/// would reset. Without the watch this hangs past the timeout below.
+#[tokio::test]
+async fn a_fully_closed_side_ends_the_relay_despite_a_trickling_peer() {
+    for upload_first in [true, false] {
+        let (a_near, a_far) = crate::test_support::loopback_pair().await;
+        let (b_near, b_far) = crate::test_support::loopback_pair().await;
+        let (mut closed_far, mut trickle_far) = if upload_first {
+            (a_far, b_far)
+        } else {
+            (b_far, a_far)
+        };
+        let meter = std::sync::Arc::new(Counters::default());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn({
+            let meter = std::sync::Arc::clone(&meter);
+            async move { relay(Box::new(a_near), Box::new(b_near), meter.as_ref(), &cancel).await }
+        });
+        let started = tokio::time::Instant::now();
+
+        closed_far.write_all(b"req").await.unwrap();
+        drop(closed_far);
+        let mut req = Vec::new();
+        trickle_far.read_to_end(&mut req).await.unwrap();
+        assert_eq!(req, b"req");
+        trickle_far.write_all(b"x").await.unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the close watch ends the relay without the idle timeout")
+            .unwrap();
+        assert!(matches!(outcome.end, RelayEnd::Eof), "{:?}", outcome.end);
+        assert_eq!(
+            outcome.first_finished,
+            Some(if upload_first {
+                Direction::Upload
+            } else {
+                Direction::Download
+            })
+        );
+        assert_eq!(
+            (outcome.upload, outcome.download),
+            if upload_first { (3, 1) } else { (1, 3) }
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "ended at {:?}",
+            started.elapsed()
+        );
+        assert_eq!(trickle_far.read(&mut [0u8; 1]).await.unwrap(), 0);
+    }
+}
+
+/// A TCP peer that only half-closed is still there to receive: the close watch
+/// must not fire on its FIN, and the other direction's late bytes arrive.
+#[tokio::test]
+async fn a_half_closed_tcp_side_is_not_cut_by_the_close_watch() {
+    let (a_near, mut a_far) = crate::test_support::loopback_pair().await;
+    let (b_near, mut b_far) = crate::test_support::loopback_pair().await;
+    let meter = Counters::default();
+    let cancel = CancellationToken::new();
+
+    a_far.shutdown().await.unwrap();
+    let peer = async {
+        let mut eof = Vec::new();
+        b_far.read_to_end(&mut eof).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        b_far.write_all(b"late").await.unwrap();
+        b_far.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        a_far.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"late");
+    };
+    let (outcome, ()) = tokio::join!(
+        relay(Box::new(a_near), Box::new(b_near), &meter, &cancel),
+        peer
+    );
+    assert!(matches!(outcome.end, RelayEnd::Eof), "{:?}", outcome.end);
+    assert_eq!(outcome.download, 4);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_idle_bidirectional_connection_times_out_after_idle_limit() {
     let (a, mut a_far) = pair(1024);

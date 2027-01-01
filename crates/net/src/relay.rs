@@ -15,9 +15,11 @@ use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 
 mod attach;
+mod notify_close;
 mod timeout;
 
 use attach::{Attach, Handover, attach, poll_attached, report};
+use notify_close::NotifyClose;
 use timeout::RelayDeadline;
 
 // Matches the kernel's UIO_FASTIOV: a bounded batch keeps imported iovecs on its stack.
@@ -601,6 +603,7 @@ struct CopyState {
     down: Half,
     deadline: RelayDeadline,
     first_finished: Option<Direction>,
+    watch: Option<NotifyClose>,
 }
 
 impl CopyState {
@@ -610,6 +613,7 @@ impl CopyState {
             down: Half::new(),
             deadline: RelayDeadline::new(),
             first_finished: None,
+            watch: None,
         }
     }
 
@@ -648,7 +652,12 @@ impl CopyState {
                         // Finishing may have ended the other stream whole;
                         // poll it again before waiting on it.
                         progressed = true;
-                        self.first_finished.get_or_insert(Direction::Upload);
+                        if self.first_finished.is_none() {
+                            self.first_finished = Some(Direction::Upload);
+                            if !self.down.finished() {
+                                self.watch = NotifyClose::watch(a);
+                            }
+                        }
                     }
                     Poll::Pending => {}
                 }
@@ -661,13 +670,25 @@ impl CopyState {
                         // Finishing may have ended the other stream whole;
                         // poll it again before waiting on it.
                         progressed = true;
-                        self.first_finished.get_or_insert(Direction::Download);
+                        if self.first_finished.is_none() {
+                            self.first_finished = Some(Direction::Download);
+                            if !self.up.finished() {
+                                self.watch = NotifyClose::watch(b);
+                            }
+                        }
                     }
                     Poll::Pending => {}
                 }
             }
             if self.up.take_progress() | self.down.take_progress() {
                 had_activity = true;
+            }
+            if let Some(watch) = &mut self.watch
+                && watch.poll(cx)
+            {
+                // The EOF side is gone outright, so what the other direction
+                // still holds for it can never be delivered.
+                return Poll::Ready(RelayEnd::Eof);
             }
             if self.up.finished() && self.down.finished() {
                 return Poll::Ready(RelayEnd::Eof);
@@ -691,7 +712,9 @@ impl CopyState {
 
 /// Copies both ways until both sides have closed. When one side reaches EOF its
 /// write half is shut down on the other stream, and the other direction runs until its own EOF,
-/// bounded only by the idle timeout. A stream that cannot half-close ends whole on that
+/// bounded by the idle timeout. A watch on the EOF side ends the relay sooner if that
+/// side turns out to have closed outright rather than half-closed, however slowly the
+/// other direction trickles. A stream that cannot half-close ends whole on that
 /// shutdown, so its read side ends too and both directions close at once.
 pub async fn relay(
     a: BoxStream,

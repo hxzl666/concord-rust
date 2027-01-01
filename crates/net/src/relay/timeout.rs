@@ -9,7 +9,8 @@ use tokio::time::{Instant, Sleep, sleep_until};
 /// Upper bound on a relay with no I/O progress in either direction.
 /// Mihomo has no TCP relay idle timeout key; aligned with the 15-minute idle bound.
 /// There is no half-close deadline: after one direction reaches EOF the other
-/// runs until its own EOF, bounded only by this idle limit.
+/// runs until its own EOF, this idle limit, or the close watch on the EOF side
+/// reporting that side gone outright.
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 
 pub(super) struct RelayDeadline {
