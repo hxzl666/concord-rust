@@ -220,6 +220,14 @@ impl General {
         general.external_controller = f.string("external-controller")?;
         general.external_controller_tls = f.string("external-controller-tls")?;
         general.external_controller_unix = f.string("external-controller-unix")?;
+        // The named-pipe controller is not implemented; a profile asking for
+        // it fails the load rather than silently opening nothing.
+        if !f.string("external-controller-pipe")?.trim().is_empty() {
+            return Err(ConfigError::new(
+                "external-controller-pipe is not supported by Concord \
+                 (the Windows named-pipe controller is not implemented)",
+            ));
+        }
         general.external_controller_routing_mark = f.mark("external-controller-routing-mark")?;
         general.external_doh_server = f.string("external-doh-server")?;
         general.secret = f.string("secret")?;
@@ -256,6 +264,19 @@ mod tests {
             General::from_map(&general_defaults()).unwrap(),
             General::default()
         );
+    }
+
+    #[test]
+    fn a_profile_pipe_controller_fails_the_load() {
+        let mut map = general_defaults();
+        map.insert("external-controller-pipe".into(), json!(r"\\.\pipe\clash"));
+        let err = General::from_map(&map).unwrap_err();
+        assert!(
+            err.to_string().contains("external-controller-pipe"),
+            "{err}"
+        );
+        map.insert("external-controller-pipe".into(), json!(""));
+        assert!(General::from_map(&map).is_ok());
     }
 
     #[test]
