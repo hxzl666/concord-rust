@@ -2010,6 +2010,17 @@ async fn a_fully_closed_side_ends_the_relay_despite_a_trickling_peer() {
     }
 }
 
+/// Setting the watch up distinguishes a stream with nothing to watch from a
+/// bare TCP stream whose watch failed: only the first is a quiet `None`.
+#[tokio::test]
+async fn the_close_watch_is_none_without_a_socket_and_some_with_one() {
+    let (near, _far) = duplex(64);
+    assert!(NotifyClose::watch(&near).unwrap().is_none());
+
+    let (near, _far) = crate::test_support::loopback_pair().await;
+    assert!(NotifyClose::watch(&near).unwrap().is_some());
+}
+
 /// A TCP peer that only half-closed is still there to receive: the close watch
 /// must not fire on its FIN, and the other direction's late bytes arrive.
 #[tokio::test]

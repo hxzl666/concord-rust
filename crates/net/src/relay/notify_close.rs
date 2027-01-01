@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::task::Context;
 
@@ -15,16 +16,22 @@ pub(super) struct NotifyClose {
 }
 
 impl NotifyClose {
-    pub(super) fn watch(source: &dyn Stream) -> Option<Self> {
-        let socket = source.tcp()?;
-        let copy = crate::duplicate_tcp_std(socket).ok()?;
-        copy.set_nonblocking(true).ok()?;
-        let copy = tokio::net::TcpStream::from_std(copy).ok()?;
-        Some(Self {
+    /// `Ok(None)` for a stream with no bare TCP socket to watch. A bare TCP
+    /// stream whose watch cannot be set up is an error, never a silent
+    /// `None`: the caller decides, and says so, rather than the relay
+    /// quietly losing its full-close reclaim.
+    pub(super) fn watch(source: &dyn Stream) -> io::Result<Option<Self>> {
+        let Some(socket) = source.tcp() else {
+            return Ok(None);
+        };
+        let copy = crate::duplicate_tcp_std(socket)?;
+        copy.set_nonblocking(true)?;
+        let copy = tokio::net::TcpStream::from_std(copy)?;
+        Ok(Some(Self {
             closed: Box::pin(async move {
                 let _ = copy.ready(Interest::ERROR).await;
             }),
-        })
+        }))
     }
 
     pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> bool {

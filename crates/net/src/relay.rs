@@ -617,6 +617,16 @@ impl CopyState {
         }
     }
 
+    fn arm_watch(&mut self, source: &dyn Stream) {
+        match NotifyClose::watch(source) {
+            Ok(watch) => self.watch = watch,
+            // The relay still runs on the idle timeout and the other
+            // direction's write errors; it just cannot reclaim a full close
+            // early, and that loss is said rather than silent.
+            Err(err) => tracing::warn!("relay close watch could not be set up: {err}"),
+        }
+    }
+
     fn poll_streams(
         &mut self,
         cx: &mut Context<'_>,
@@ -655,7 +665,7 @@ impl CopyState {
                         if self.first_finished.is_none() {
                             self.first_finished = Some(Direction::Upload);
                             if !self.down.finished() {
-                                self.watch = NotifyClose::watch(a);
+                                self.arm_watch(a);
                             }
                         }
                     }
@@ -673,7 +683,7 @@ impl CopyState {
                         if self.first_finished.is_none() {
                             self.first_finished = Some(Direction::Download);
                             if !self.up.finished() {
-                                self.watch = NotifyClose::watch(b);
+                                self.arm_watch(b);
                             }
                         }
                     }
