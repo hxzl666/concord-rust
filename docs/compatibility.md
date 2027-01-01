@@ -304,7 +304,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 - `GET /` answers `{"hello":"clash.meta"}`, as mihomo does.
 - `/version` reports Concord's version with `meta: true`. Dashboards compare it with mihomo's releases, so they may
   offer a core update; `/upgrade` and `/upgrade/ui` answer `403 Forbidden`.
-- In `/rules`, `size` is always -1; `extra.hitAt` and `extra.missAt` are whole-second local-time RFC3339 timestamps (stored in 4 bytes per rule to keep counters within 24 bytes per rule) rather than `RFC3339Nano` with sub-second digits; a rule never hit or missed writes Go's zero time. `/rules` accepts
+- In `/rules`, `size` is always -1; `extra.hitAt` and `extra.missAt` are whole-second local-time RFC3339 timestamps (stored in 4 bytes per rule to keep counters within 24 bytes per rule) rather than `RFC3339Nano` with sub-second digits; a rule never hit or missed writes Go's zero time. On Windows the offset written is the one in force now, so a stamp from before a daylight-saving change carries the current offset (the instant is unchanged). `/rules` accepts
   `?offset=&limit=` like mihomo (absolute `index`, `limit <= 0` means all remaining); unparsable values are treated
   as absent, as mihomo's `Atoi` is ignored.
 - `GET /configs` carries the display switches mihomo has (`etag-support: true`, `geodata-mode: false`,

@@ -151,7 +151,8 @@ The home directory (`-d`, default `~/.config/concord`) holds:
 
 ### Geodata
 
-`GEOIP` reads `Country.mmdb` (or `geoip.metadb`), `IP-ASN` reads `ASN.mmdb` and `GEOSITE` reads `GeoSite.dat` from
+`GEOIP` reads `Country.mmdb` (or `geoip.metadb`), or a local `GeoIP.dat` while no mmdb is loaded
+(the `geox-url.geoip` download URL is not fetched), `IP-ASN` reads `ASN.mmdb` and `GEOSITE` reads `GeoSite.dat` from
 the home directory. A file that a rule needs and the directory lacks is downloaded from the profile's `geox-url`,
 which defaults to the `MetaCubeX/meta-rules-dat` releases. Files placed there beforehand are used as they are.
 

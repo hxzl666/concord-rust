@@ -21,7 +21,10 @@ use time::{OffsetDateTime, UtcOffset};
 const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 
 /// A rule's hit/miss stamp: whole seconds in local time, as mihomo's
-/// `time.Time` marshals; never hit is Go's zero time, not the epoch.
+/// `time.Time` marshals; never hit is Go's zero time, not the epoch. On
+/// Windows `local_utc_offset` answers with the offset in force now, so a
+/// stamp from before a daylight-saving change carries that offset; the
+/// instant it names is unchanged.
 fn rule_time(seconds: i64) -> String {
     if seconds <= 0 {
         return ZERO_TIME.to_string();
