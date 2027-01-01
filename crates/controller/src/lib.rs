@@ -178,7 +178,7 @@ async fn bind_all(settings: &ControllerSettings) -> Bound {
     }
     if !settings.unix_address.is_empty() {
         #[cfg(unix)]
-        match bind_unix(settings) {
+        match bind_unix(settings).await {
             Ok((listener, socket)) => {
                 tracing::info!("RESTful API unix listening at: {}", socket.0.display());
                 bound.unix_socket = Some(socket);
@@ -358,7 +358,7 @@ fn read_material(settings: &ControllerSettings, text: &str, field: &str) -> io::
 /// A live socket or a non-socket file at the path is refused, never unlinked, and
 /// the socket is owner-only (`0600`) where mihomo chmods `0666`.
 #[cfg(unix)]
-fn bind_unix(
+async fn bind_unix(
     settings: &ControllerSettings,
 ) -> io::Result<(tokio::net::UnixListener, (PathBuf, u64, u64))> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -386,8 +386,16 @@ fn bind_unix(
                 ),
             ));
         }
-        match std::os::unix::net::UnixStream::connect(&path) {
-            Ok(_) => {
+        // The probe is async with a deadline: a live owner whose backlog is
+        // full must not stall the runtime, and a probe that times out is a
+        // live socket, never a stale one.
+        let probe = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::UnixStream::connect(&path),
+        )
+        .await;
+        match probe {
+            Ok(Ok(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
                     format!(
@@ -399,7 +407,7 @@ fn bind_unix(
             // Only a refused connection proves the socket stale. Any other
             // error (permission, a full backlog) may belong to a live owner,
             // whose path is left alone.
-            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
+            Ok(Err(err)) if err.kind() == io::ErrorKind::ConnectionRefused => {
                 let same = std::fs::symlink_metadata(&path)
                     .is_ok_and(|now| now.dev() == meta.dev() && now.ino() == meta.ino());
                 if !same {
@@ -413,7 +421,16 @@ fn bind_unix(
                 }
                 std::fs::remove_file(&path)?;
             }
-            Err(err) => return Err(err),
+            Ok(Err(err)) => return Err(err),
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "external-controller-unix path {} is already served",
+                        path.display()
+                    ),
+                ));
+            }
         }
     }
     let listener = tokio::net::UnixListener::bind(&path)?;
@@ -524,7 +541,9 @@ async fn run(
         doh_path,
     });
     let cors = Arc::new(settings.cors.clone());
-    let slots = Arc::new(Semaphore::new(MAX_SESSIONS));
+    // Each accept loop holds one permit while it waits for a connection, so
+    // the pool carries one extra per listener for MAX_SESSIONS live sessions.
+    let slots = Arc::new(Semaphore::new(MAX_SESSIONS + listeners.len()));
     let loops: Vec<Pin<Box<dyn Future<Output = Infallible> + Send>>> = listeners
         .into_iter()
         .map(|(listener, secret)| {
