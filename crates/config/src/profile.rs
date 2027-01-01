@@ -514,7 +514,11 @@ fn resolve_groups(
     Ok((groups, refused))
 }
 
-fn note_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
+fn note_ignored_sections(raw: &RawConfig, general: &General, report: &mut LoadReport) {
+    // With `external-controller-tls` set these name that listener's identity and are read.
+    if !general.external_controller_tls.is_empty() {
+        return;
+    }
     for key in [
         "certificate",
         "private-key",
@@ -550,7 +554,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let geo = GeoConfig::from_map(&raw.geox_url)?;
     let hosts = parse_hosts(&raw.hosts, &mut report)?;
 
-    note_ignored_sections(&raw, &mut report);
+    note_ignored_sections(&raw, &general, &mut report);
     if dns.enable {
         for key in dns.dhcp_keys() {
             report.warn(

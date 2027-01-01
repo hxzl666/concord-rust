@@ -73,6 +73,10 @@ pub struct General {
     pub geo_auto_update: bool,
     pub geo_update_interval: u32,
     pub external_controller: String,
+    pub external_controller_tls: String,
+    pub external_controller_unix: String,
+    pub external_controller_routing_mark: u32,
+    pub external_doh_server: String,
     pub secret: String,
     pub external_controller_cors: ControllerCors,
     pub external_ui: String,
@@ -112,6 +116,10 @@ impl Default for General {
             geo_auto_update: false,
             geo_update_interval: 24,
             external_controller: String::new(),
+            external_controller_tls: String::new(),
+            external_controller_unix: String::new(),
+            external_controller_routing_mark: 0,
+            external_doh_server: String::new(),
             secret: String::new(),
             external_controller_cors: ControllerCors::default(),
             external_ui: String::new(),
@@ -210,6 +218,10 @@ impl General {
         general.geo_update_interval =
             f.loose("geo-update-interval", general.geo_update_interval)?;
         general.external_controller = f.string("external-controller")?;
+        general.external_controller_tls = f.string("external-controller-tls")?;
+        general.external_controller_unix = f.string("external-controller-unix")?;
+        general.external_controller_routing_mark = f.mark("external-controller-routing-mark")?;
+        general.external_doh_server = f.string("external-doh-server")?;
         general.secret = f.string("secret")?;
         general.external_ui = f.string("external-ui")?;
         general.external_ui_name = f.string("external-ui-name")?;

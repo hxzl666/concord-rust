@@ -2,10 +2,17 @@ use serde_json::Value;
 
 use crate::Map;
 
-/// The `tls` keys the core reads; the inbound server settings there are only warned about.
+/// The `tls` keys the core reads: custom trust roots, and the server identity the
+/// `external-controller-tls` listener presents (inline PEM or a path under the home
+/// directory, as mihomo reads them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TlsConfig {
     pub custom_certificates: Vec<String>,
+    pub certificate: String,
+    pub private_key: String,
+    pub client_auth_type: String,
+    pub client_auth_cert: String,
+    pub ech_key: String,
 }
 
 /// mihomo reads the misspelt `custom-certifactes`; the correct spelling is taken too.
@@ -20,8 +27,19 @@ impl TlsConfig {
             .flatten()
             .filter_map(|value| value.as_str().map(str::to_string))
             .collect();
+        let text = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
         TlsConfig {
             custom_certificates,
+            certificate: text("certificate"),
+            private_key: text("private-key"),
+            client_auth_type: text("client-auth-type"),
+            client_auth_cert: text("client-auth-cert"),
+            ech_key: text("ech-key"),
         }
     }
 }

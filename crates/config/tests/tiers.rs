@@ -55,6 +55,19 @@ const SAMPLES: &[(&str, &str)] = &[
     ("memory-safety-margin", "memory-safety-margin: 5242880"),
     ("memory-report-only", "memory-report-only: true"),
     ("external-controller", "external-controller: 127.0.0.1:9090"),
+    (
+        "external-controller-tls",
+        "external-controller-tls: 127.0.0.1:9443",
+    ),
+    (
+        "external-controller-unix",
+        "external-controller-unix: mihomo.sock",
+    ),
+    (
+        "external-controller-routing-mark",
+        "external-controller-routing-mark: 6666",
+    ),
+    ("external-doh-server", "external-doh-server: /dns-query"),
     ("secret", "secret: sample"),
     (
         "external-controller-cors",
