@@ -286,7 +286,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `config.patch` rejects invalid `geo-update-interval` with `invalid_params`). When a host owns the core, a `tun`
   object still refuses the whole patch. If a live `tun` change fails to start or recreate the device, Concord rolls
   back the patched TUN parameters and sets `tun.enable` to `false`. A non-empty `geox-url.geo-ip`/`geoip` is ignored
-  with a warning without overwriting `mmdb` (`GeoIP.dat` is not read), while an empty string is ignored silently so
+  with a warning without overwriting `mmdb` (the URL is not downloaded; a local `GeoIP.dat` is read only when no mmdb is loaded), while an empty string is ignored silently so
   round-tripping `GET /configs` produces no warning; `geox-url.geo-site` is accepted as `geosite`.
 - `PUT /configs` reads a `path` inside the home directory or, when unprivileged, a `SAFE_PATHS` root (read-only,
   forbidding symlinks and `..` traversal, as with providers, certificates and `external-ui`). A `path` profile, or
@@ -308,8 +308,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `?offset=&limit=` like mihomo (absolute `index`, `limit <= 0` means all remaining); unparsable values are treated
   as absent, as mihomo's `Atoi` is ignored.
 - `GET /configs` carries the display switches mihomo has (`etag-support: true`, `geodata-mode: false`,
-  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geo-ip` (empty string, since
-  `GeoIP.dat` is not read), `mmdb`, `asn` and `geo-site`, and a `tun` object with `stack: "gvisor"`; a
+  `geodata-loader: "memconservative"`, `geosite-matcher: "succinct"`), `geox-url` with `geo-ip` (empty string, since the download URL is not fetched), `mmdb`, `asn` and `geo-site`, and a `tun` object with `stack: "gvisor"`; a
   `PATCH /configs` ignores any `tun.stack`. The `tun` object carries `enable`, `device`, `dns-hijack`, `auto-route`
   and `auto-detect-interface`, plus `inet4-address`, `inet6-address`, `mtu`, `strict-route`, `route-address`, `route-exclude-address`,
   `congestion-controller`, `udp-timeout`, `disable-icmp-forwarding`, `include-interface`, `exclude-interface`,

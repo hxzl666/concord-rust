@@ -211,8 +211,8 @@ impl ObjectFields for Tun {
             "auto-route" => self.auto_route = fields.next_value()?,
             "auto-detect-interface" => self.auto_detect_interface = fields.next_value()?,
             "dns-hijack" => self.dns_hijack = fields.next_value()?,
-            "inet4-address" => self.inet4_address = read_prefixes(fields)?,
-            "inet6-address" => self.inet6_address = read_prefixes(fields)?,
+            "inet4-address" => self.inet4_address = read_family_prefixes(fields, false)?,
+            "inet6-address" => self.inet6_address = read_family_prefixes(fields, true)?,
             "route-address" => self.route_address = read_prefixes(fields)?,
             "route-exclude-address" => self.route_exclude_address = read_prefixes(fields)?,
             "mtu" => self.mtu = fields.next_value()?,
@@ -286,8 +286,27 @@ fn read_prefixes<'de, M: MapAccess<'de>>(fields: &mut M) -> Result<Option<Vec<Ip
         .transpose()
 }
 
+/// `tun.inet4-address` / `inet6-address`: a prefix of the wrong family is
+/// refused, as the profile load refuses it.
+fn read_family_prefixes<'de, M: MapAccess<'de>>(
+    fields: &mut M,
+    v6: bool,
+) -> Result<Option<Vec<IpCidr>>, M::Error> {
+    let prefixes = read_prefixes(fields)?;
+    if let Some(prefixes) = &prefixes
+        && prefixes.iter().any(|cidr| cidr.addr.is_ipv6() != v6)
+    {
+        return Err(M::Error::custom(format!(
+            "tun.inet{}-address: address family does not match the key",
+            if v6 { 6 } else { 4 }
+        )));
+    }
+    Ok(prefixes)
+}
+
 /// `geox-url` sub-object: `mmdb`/`asn`/`geosite` string values go to the engine's URL map;
-/// `geoip` is ignored with a warning (aligned with YAML `GEOX_INERT`: `GeoIP.dat` is not read).
+/// `geoip` is ignored with a warning: the URL is never downloaded, though a local
+/// `GeoIP.dat` in the home directory is read when no mmdb is loaded.
 /// Null clears a key (empty).
 fn read_geox_url<'de, M: MapAccess<'de>>(
     fields: &mut M,
@@ -306,7 +325,7 @@ fn read_geox_url<'de, M: MapAccess<'de>>(
                     "geoip" | "geo-ip" => {
                         if value.as_deref().is_some_and(|link| !link.is_empty()) {
                             tracing::warn!(
-                                "PATCH /configs: ignoring geox-url.{key}; GeoIP.dat is not read, use geox-url.mmdb"
+                                "PATCH /configs: ignoring geox-url.{key}; the GeoIP.dat download URL is not fetched; a local GeoIP.dat is read only without an mmdb, use geox-url.mmdb for the mmdb"
                             );
                         }
                         None
@@ -542,6 +561,18 @@ mod tests {
         let tun = params.tun.unwrap();
         assert_eq!(tun.enable, None);
         assert_eq!(tun.device.as_deref(), Some("utun9"));
+
+        let params = patch_params(
+            json!({ "tun": { "inet4-address": ["172.19.0.1/30"], "inet6-address": ["fd00::1/64"] } }),
+            false,
+        )
+        .unwrap();
+        let tun = params.tun.unwrap();
+        assert_eq!(
+            tun.inet4_address,
+            Some(vec!["172.19.0.1/30".parse().unwrap()])
+        );
+        assert_eq!(tun.inet6_address, Some(vec!["fd00::1/64".parse().unwrap()]));
     }
 
     #[test]
@@ -552,6 +583,8 @@ mod tests {
             json!({ "ipv6": "yes" }),
             json!({ "mixed-port": 70000 }),
             json!({ "tun": { "enable": "yes" } }),
+            json!({ "tun": { "inet4-address": ["fd00::1/64"] } }),
+            json!({ "tun": { "inet6-address": ["172.19.0.1/30"] } }),
             json!({ "tun": { "enable": true, "device": 1 } }),
             json!({ "tun": { "enable": true, "auto-route": "no" } }),
             json!({ "port": "7890" }),

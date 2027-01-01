@@ -104,8 +104,14 @@ fn geoip_dat_serves_when_no_mmdb_is_present() {
     let mut bytes = ip_dat("cn", &[(&[1, 0, 0, 0], 8)], false);
     bytes.extend(ip_dat("custom", &[(&[8, 8, 0, 0], 16)], false));
     bytes.extend(ip_dat("not-cn", &[(&[1, 0, 0, 0], 8)], true));
+    bytes.extend(ip_dat("low6", &[(&[0u8; 16], 96)], false));
     std::fs::write(dir.path().join("GeoIP.dat"), bytes).unwrap();
     store.ensure(GeoFile::Mmdb).unwrap();
+    // Families stay apart: ::/96 must not claim IPv4 space, nor 1.0.0.0/8 the
+    // IPv6 addresses whose low bits fall inside it.
+    assert!(store.has_country(addr("::1"), "low6"));
+    assert!(!store.has_country(addr("0.1.2.3"), "low6"));
+    assert!(!store.has_country(addr("::100:1"), "cn"));
     assert!(store.has_country(addr("1.2.3.4"), "cn"));
     assert!(!store.has_country(addr("1.2.3.4"), "not-cn"));
     assert!(store.has_country(addr("8.8.4.4"), "custom"));

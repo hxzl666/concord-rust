@@ -523,7 +523,7 @@ fn apply_geox_url(urls: &mut crate::resources::GeoUrls, entries: BTreeMap<String
         if kind.eq_ignore_ascii_case("geoip") || kind.eq_ignore_ascii_case("geo-ip") {
             if !link.is_empty() {
                 tracing::warn!(
-                    "geox-url: ignoring {kind}; GeoIP.dat is not read, use geox-url.mmdb"
+                    "geox-url: ignoring {kind}; the GeoIP.dat download URL is not fetched; a local GeoIP.dat is read only without an mmdb, use geox-url.mmdb for the mmdb"
                 );
             }
             continue;
