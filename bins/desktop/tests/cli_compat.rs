@@ -211,13 +211,20 @@ fn v6_check_mode_mihomo_forms_base64_and_errors() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("super-secret-value-xyz"));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("super-secret-value-xyz"));
 
-    // 7. -ext-ctl-unix warns in check mode and succeeds
+    // 7. -ext-ctl-unix is implemented: check mode takes it without a warning;
+    // the Windows-only -ext-ctl-pipe still warns there.
     let out = clean_cmd()
         .args(["-t", "-f", g, "-ext-ctl-unix", "/tmp/c.sock"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("[WARNING] -ext-ctl-unix:"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("[WARNING] -ext-ctl-unix:"));
+    let out = clean_cmd()
+        .args(["-t", "-f", g, "-ext-ctl-pipe", r"\\.\pipe\clash"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("[WARNING] -ext-ctl-pipe:"));
 
     // 8. Base64 inline valid and invalid
     let b64 = base64::engine::general_purpose::STANDARD.encode(good_yaml);
@@ -357,11 +364,7 @@ fn v6_version_help_and_unsupported_transports_in_run_mode() {
 
     let tmp = tempfile::tempdir().unwrap();
     let h = tmp.path().to_str().unwrap();
-    for (flag, val) in [
-        ("-ext-ctl-unix", "/tmp/c.sock"),
-        ("-ext-ctl-tls", "127.0.0.1:9443"),
-        ("-ext-ctl-pipe", r"\\.\pipe\clash"),
-    ] {
+    for (flag, val) in [("-ext-ctl-pipe", r"\\.\pipe\clash")] {
         let out = clean_cmd().args(["-d", h, flag, val]).output().unwrap();
         assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&out.stderr);

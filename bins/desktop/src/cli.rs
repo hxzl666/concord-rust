@@ -37,11 +37,13 @@ Mihomo-compatible options:
                                  [env: CLASH_OVERRIDE_EXTERNAL_UI]
   -secret <secret>               Override external controller API secret
                                  [env: CLASH_OVERRIDE_SECRET]
-  -ext-ctl-unix <path>           [unsupported] Unix socket controller (TCP -ext-ctl only)
+  -ext-ctl-unix <path>           Override external-controller-unix socket path
                                  [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX]
-  -ext-ctl-tls <addr>            [unsupported] TLS controller (plain TCP -ext-ctl only)
+  -ext-ctl-tls <addr>            Override external-controller-tls listen address
                                  [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS]
-  -ext-ctl-pipe <name>           [unsupported] Named pipe controller (TCP -ext-ctl only)
+  -ext-ctl-routing-mark <mark>   Override external-controller-routing-mark (Linux SO_MARK)
+                                 [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_ROUTING_MARK]
+  -ext-ctl-pipe <name>           [unsupported] Named pipe controller (Windows only in mihomo)
                                  [env: CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE]
   -m                             [inert] Accepted with warning; native geo databases always used
   -t                             Test configuration file(s) and exit (0 = ok, 1 = failed)
@@ -59,7 +61,7 @@ Legacy Concord options:
 Environment variables (CLI flags always take precedence):
   CLASH_HOME_DIR, CLASH_CONFIG_FILE, CLASH_CONFIG_STRING,
   CLASH_OVERRIDE_EXTERNAL_CONTROLLER, CLASH_OVERRIDE_EXTERNAL_UI,
-  CLASH_OVERRIDE_SECRET, CLASH_OVERRIDE_EXTERNAL_CONTROLLER_{UNIX,TLS,PIPE},
+  CLASH_OVERRIDE_SECRET, CLASH_OVERRIDE_EXTERNAL_CONTROLLER_{UNIX,TLS,PIPE,ROUTING_MARK},
   CONCORD_FAKE_VERSION
 
 The source profile is read in place and not overwritten; SIGHUP re-reads it.
@@ -78,6 +80,7 @@ pub struct EnvDefaults {
     pub override_ext_ctl_unix: Option<String>,
     pub override_ext_ctl_tls: Option<String>,
     pub override_ext_ctl_pipe: Option<String>,
+    pub override_ext_ctl_routing_mark: Option<String>,
     pub fake_version: Option<String>,
     pub user_home: Option<PathBuf>,
 }
@@ -100,6 +103,9 @@ impl EnvDefaults {
             override_ext_ctl_unix: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX")),
             override_ext_ctl_tls: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS")),
             override_ext_ctl_pipe: non_empty(get("CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE")),
+            override_ext_ctl_routing_mark: non_empty(get(
+                "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_ROUTING_MARK",
+            )),
             fake_version: non_empty(get("CONCORD_FAKE_VERSION")),
             user_home: non_empty(get(home_var)).map(PathBuf::from),
         }
@@ -155,12 +161,8 @@ pub const WARN_GEODATA_MODE: CliWarning = CliWarning {
     message: "geodata-mode has no effect in Concord; native geo databases are always used",
 };
 
-const UNSUPPORTED_EXT_CTL_UNIX_MSG: &str =
-    "not supported by Concord (only TCP -ext-ctl is implemented)";
-const UNSUPPORTED_EXT_CTL_TLS_MSG: &str =
-    "not supported by Concord (only plain TCP -ext-ctl is implemented)";
 const UNSUPPORTED_EXT_CTL_PIPE_MSG: &str =
-    "not supported by Concord (only TCP -ext-ctl is implemented)";
+    "not supported by Concord (the Windows named-pipe controller is not implemented)";
 
 pub fn version_line(env: &EnvDefaults) -> String {
     let pkg = env!("CARGO_PKG_VERSION");
@@ -269,6 +271,7 @@ struct RawFlags {
     ext_ctl_unix: Option<String>,
     ext_ctl_tls: Option<String>,
     ext_ctl_pipe: Option<String>,
+    ext_ctl_routing_mark: Option<String>,
     test: bool,
     version: bool,
     help: bool,
@@ -294,6 +297,7 @@ impl RawFlags {
             "-ext-ctl-unix" | "--ext-ctl-unix" => &mut self.ext_ctl_unix,
             "-ext-ctl-tls" | "--ext-ctl-tls" => &mut self.ext_ctl_tls,
             "-ext-ctl-pipe" | "--ext-ctl-pipe" => &mut self.ext_ctl_pipe,
+            "-ext-ctl-routing-mark" | "--ext-ctl-routing-mark" => &mut self.ext_ctl_routing_mark,
             _ => return false,
         };
         *slot = Some(value);
@@ -404,6 +408,7 @@ struct Resolved {
     ext_ctl_unix: Option<String>,
     ext_ctl_tls: Option<String>,
     ext_ctl_pipe: Option<String>,
+    ext_ctl_routing_mark: Option<String>,
     age_secret_key: Option<String>,
 }
 
@@ -421,36 +426,43 @@ impl Resolved {
             ext_ctl_unix: pick(raw.ext_ctl_unix.take(), env.override_ext_ctl_unix.clone()),
             ext_ctl_tls: pick(raw.ext_ctl_tls.take(), env.override_ext_ctl_tls.clone()),
             ext_ctl_pipe: pick(raw.ext_ctl_pipe.take(), env.override_ext_ctl_pipe.clone()),
+            ext_ctl_routing_mark: pick(
+                raw.ext_ctl_routing_mark.take(),
+                env.override_ext_ctl_routing_mark.clone(),
+            ),
             age_secret_key: raw.age_secret_key.take().filter(|s| !s.is_empty()),
             raw,
         }
     }
 
+    /// mihomo's `-ext-ctl-routing-mark` is an int applied only when non-zero, so an
+    /// explicit 0 leaves the profile's mark; a value that does not parse fails as
+    /// Go's flag parsing does, in check mode too.
+    fn routing_mark(&self) -> CliResult<Option<u32>> {
+        match self.ext_ctl_routing_mark.as_deref() {
+            None => Ok(None),
+            Some(raw) => raw
+                .parse::<i64>()
+                .map(|mark| (mark != 0).then_some(mark as u32))
+                .map_err(|_| {
+                    CliError::from(format!(
+                        "invalid value \"{raw}\" for flag -ext-ctl-routing-mark: parse error"
+                    ))
+                }),
+        }
+    }
+
     fn check_action(mut self, env: &EnvDefaults) -> CliResult<Action> {
+        self.routing_mark()?;
         let mut cli_warnings = Vec::new();
         if self.raw.geodata_mode {
             cli_warnings.push(WARN_GEODATA_MODE);
         }
-        for (present, flag, message) in [
-            (
-                self.ext_ctl_unix.is_some(),
-                "-ext-ctl-unix",
-                UNSUPPORTED_EXT_CTL_UNIX_MSG,
-            ),
-            (
-                self.ext_ctl_tls.is_some(),
-                "-ext-ctl-tls",
-                UNSUPPORTED_EXT_CTL_TLS_MSG,
-            ),
-            (
-                self.ext_ctl_pipe.is_some(),
-                "-ext-ctl-pipe",
-                UNSUPPORTED_EXT_CTL_PIPE_MSG,
-            ),
-        ] {
-            if present {
-                cli_warnings.push(CliWarning { flag, message });
-            }
+        if self.ext_ctl_pipe.is_some() {
+            cli_warnings.push(CliWarning {
+                flag: "-ext-ctl-pipe",
+                message: UNSUPPORTED_EXT_CTL_PIPE_MSG,
+            });
         }
         let source = if let Some(b64) = self.raw.inline.take() {
             check::CheckSource::InlineBase64(b64)
@@ -483,27 +495,12 @@ impl Resolved {
         if self.raw.json {
             return Err("--json requires -t".into());
         }
-        for (present, flag, message) in [
-            (
-                self.ext_ctl_unix.is_some(),
-                "-ext-ctl-unix",
-                UNSUPPORTED_EXT_CTL_UNIX_MSG,
-            ),
-            (
-                self.ext_ctl_tls.is_some(),
-                "-ext-ctl-tls",
-                UNSUPPORTED_EXT_CTL_TLS_MSG,
-            ),
-            (
-                self.ext_ctl_pipe.is_some(),
-                "-ext-ctl-pipe",
-                UNSUPPORTED_EXT_CTL_PIPE_MSG,
-            ),
-        ] {
-            if present {
-                return Ok(Action::Unsupported(format!("{flag} is {message}")));
-            }
+        if self.ext_ctl_pipe.is_some() {
+            return Ok(Action::Unsupported(format!(
+                "-ext-ctl-pipe is {UNSUPPORTED_EXT_CTL_PIPE_MSG}"
+            )));
         }
+        let ext_ctl_routing_mark = self.routing_mark()?;
         let home = match self.home {
             Some(home) => home,
             None => env
@@ -527,6 +524,9 @@ impl Resolved {
             age_secret_key: self.age_secret_key,
             controller_overrides: ControllerOverrides {
                 address: self.ext_ctl,
+                tls_address: self.ext_ctl_tls,
+                unix_address: self.ext_ctl_unix,
+                routing_mark: ext_ctl_routing_mark,
                 secret: self.secret,
                 external_ui: self.ext_ui,
             },
@@ -774,32 +774,80 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_transports_warn_in_check_and_fail_fast_in_run() {
+    fn the_pipe_warns_in_check_and_fails_fast_in_run() {
         let env = base_env();
         match dispatch(
-            vec_s(&["-t", "-f", "a.yaml", "-ext-ctl-unix", "/tmp/c.sock", "-m"]),
+            vec_s(&[
+                "-t",
+                "-f",
+                "a.yaml",
+                "-ext-ctl-pipe",
+                r"\\.\pipe\clash",
+                "-m",
+            ]),
             &env,
         ) {
             Ok(Dispatch::Cli(Action::Check(opts))) => {
                 assert_eq!(opts.cli_warnings.len(), 2);
                 assert_eq!(opts.cli_warnings[0].flag, "-m");
-                assert_eq!(opts.cli_warnings[1].flag, "-ext-ctl-unix");
+                assert_eq!(opts.cli_warnings[1].flag, "-ext-ctl-pipe");
             }
             other => panic!("expected Check with warnings, got {other:?}"),
         }
-
-        for (flag, val) in [
-            ("-ext-ctl-unix", "/tmp/c.sock"),
-            ("-ext-ctl-tls", "127.0.0.1:9443"),
-            ("-ext-ctl-pipe", r"\\.\pipe\clash"),
-        ] {
-            match dispatch(vec_s(&["-d", "/tmp/h", flag, val]), &env) {
-                Ok(Dispatch::Cli(Action::Unsupported(msg))) => {
-                    assert!(msg.contains(flag), "msg={msg}");
-                }
-                other => panic!("expected Unsupported for {flag}, got {other:?}"),
+        match dispatch(
+            vec_s(&["-d", "/tmp/h", "-ext-ctl-pipe", r"\\.\pipe\clash"]),
+            &env,
+        ) {
+            Ok(Dispatch::Cli(Action::Unsupported(msg))) => {
+                assert!(msg.contains("-ext-ctl-pipe"), "msg={msg}");
             }
+            other => panic!("expected Unsupported for -ext-ctl-pipe, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn unix_tls_and_routing_mark_overrides_reach_the_run() {
+        let env = base_env();
+        match dispatch(
+            vec_s(&[
+                "-d",
+                "/tmp/h",
+                "-ext-ctl-unix",
+                "/tmp/c.sock",
+                "-ext-ctl-tls",
+                "127.0.0.1:9443",
+                "-ext-ctl-routing-mark",
+                "6666",
+            ]),
+            &env,
+        ) {
+            Ok(Dispatch::Cli(Action::Run(opts))) => {
+                assert_eq!(
+                    opts.controller_overrides.unix_address.as_deref(),
+                    Some("/tmp/c.sock")
+                );
+                assert_eq!(
+                    opts.controller_overrides.tls_address.as_deref(),
+                    Some("127.0.0.1:9443")
+                );
+                assert_eq!(opts.controller_overrides.routing_mark, Some(6666));
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+        // An explicit 0 leaves the profile's mark, as mihomo applies it only non-zero.
+        match dispatch(vec_s(&["-d", "/tmp/h", "-ext-ctl-routing-mark", "0"]), &env) {
+            Ok(Dispatch::Cli(Action::Run(opts))) => {
+                assert_eq!(opts.controller_overrides.routing_mark, None);
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+        assert!(
+            dispatch(
+                vec_s(&["-t", "-f", "a.yaml", "-ext-ctl-routing-mark", "x"]),
+                &env
+            )
+            .is_err()
+        );
     }
 
     #[test]
