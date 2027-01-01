@@ -29,6 +29,7 @@ mod views;
 
 pub use concord_config::general::ControllerCors;
 pub use concord_config::net::IpCidr;
+pub use concord_config::tls::TlsConfig;
 pub use concord_dns::{QueryError, QueryView, QuestionView, RecordView};
 pub use concord_group::{
     DelayRecord, DelayTarget, GroupView, HealthSnapshot, NodeStateView, NodeView, ProxyView,

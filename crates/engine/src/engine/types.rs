@@ -63,6 +63,7 @@ pub enum Outcome<'a> {
     /// The request's own profile or patch is in force, as `general`.
     Installed {
         general: &'a concord_config::general::General,
+        tls: &'a concord_config::tls::TlsConfig,
     },
     /// The built-in default is in force in place of the request's rejected profile.
     InstalledDefault { log_level: concord_common::LogLevel },

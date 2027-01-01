@@ -421,6 +421,7 @@ impl Engine {
         if let Some(on_committed) = on_committed {
             on_committed(Outcome::Installed {
                 general: &applied.general,
+                tls: &applied.tls,
             });
         }
         *seq
@@ -633,6 +634,7 @@ impl Engine {
                 } else {
                     Outcome::Installed {
                         general: &applied_ref.general,
+                        tls: &applied_ref.tls,
                     }
                 });
             }

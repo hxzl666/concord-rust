@@ -255,6 +255,7 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
 /// What one config needs for as long as it is in force.
 pub(crate) struct Applied {
     pub general: General,
+    pub tls: concord_config::tls::TlsConfig,
     pub ntp: NtpConfig,
     pub tun: TunConfig,
     pub tun_inet4: Option<Prefix>,
@@ -542,6 +543,7 @@ pub(crate) async fn build(
         tun: profile.tun,
         ntp: profile.ntp,
         general: profile.general,
+        tls: profile.tls,
         mesh: mesh_spec,
         stop: CancellationToken::new(),
         carried,

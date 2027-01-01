@@ -12,7 +12,8 @@ use concord_proto::types::*;
 use serde_json::Value;
 
 use super::{
-    Control, ControllerOverrides, ControllerSettings, ProfileOrigin, core_error, data_error,
+    Control, ControllerOverrides, ControllerSettings, ControllerTls, ProfileOrigin, core_error,
+    data_error,
 };
 use crate::convert;
 
@@ -328,7 +329,7 @@ impl Control {
             reloading: _reloading,
         } = meta;
         match outcome {
-            Outcome::Installed { general } => {
+            Outcome::Installed { general, tls } => {
                 // In commit order, on the commit's own task: a request
                 // dropped after hand-over still leaves the origin naming
                 // the profile that was installed.
@@ -342,6 +343,28 @@ impl Control {
                         address: overrides
                             .address
                             .unwrap_or_else(|| general.external_controller.clone()),
+                        tls_address: overrides
+                            .tls_address
+                            .unwrap_or_else(|| general.external_controller_tls.clone()),
+                        unix_address: overrides
+                            .unix_address
+                            .unwrap_or_else(|| general.external_controller_unix.clone()),
+                        routing_mark: overrides
+                            .routing_mark
+                            .unwrap_or(general.external_controller_routing_mark),
+                        doh_path: general.external_doh_server.clone(),
+                        tls: ControllerTls {
+                            certificate: tls.certificate.clone(),
+                            private_key: tls.private_key.clone(),
+                            client_auth_type: tls.client_auth_type.clone(),
+                            client_auth_cert: tls.client_auth_cert.clone(),
+                            ech_key: tls.ech_key.clone(),
+                        },
+                        home: self
+                            .engine
+                            .home()
+                            .map(|home| home.root().to_path_buf())
+                            .unwrap_or_default(),
                         secret: overrides.secret.unwrap_or_else(|| general.secret.clone()),
                         cors: general.external_controller_cors.clone(),
                         external_ui: overrides

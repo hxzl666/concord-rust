@@ -135,6 +135,12 @@ impl Control {
             .map_err(core_error)
     }
 
+    /// The `external-doh-server` endpoint's wire query; the controller owns the
+    /// HTTP framing and the secret bypass mihomo gives that path.
+    pub async fn dns_wire_query(&self, query: &[u8]) -> Option<Vec<u8>> {
+        self.engine.dns_wire_query(query).await
+    }
+
     pub(super) async fn dns_watch(
         &self,
         _params: DnsWatchParams,

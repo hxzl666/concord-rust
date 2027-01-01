@@ -232,7 +232,7 @@ async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_l
         let engine = engine.clone();
         async move {
             let on_committed: OnCommitted = Box::new(move |outcome| {
-                if let Outcome::Installed { general } = outcome {
+                if let Outcome::Installed { general, .. } = outcome {
                     let _ = level_tx.send(general.log_level);
                 }
             });
@@ -315,7 +315,7 @@ async fn an_update_whose_caller_goes_away_still_moves_the_listener() {
     let port = port_to_bind_later();
     let (level_tx, level_rx) = oneshot::channel();
     let on_committed: OnCommitted = Box::new(move |outcome| {
-        if let Outcome::Installed { general } = outcome {
+        if let Outcome::Installed { general, .. } = outcome {
             let _ = level_tx.send(general.log_level);
         }
     });

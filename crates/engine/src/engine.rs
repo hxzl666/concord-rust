@@ -714,6 +714,23 @@ impl Engine {
             })
     }
 
+    /// One wire-format DNS query answered as the `dns.listen` server answers it, for
+    /// the controller's `external-doh-server` endpoint; `None` where the packet is
+    /// not a query this core answers or no config is in force.
+    pub async fn dns_wire_query(&self, query: &[u8]) -> Option<Vec<u8>> {
+        let runtime = self.runtime()?;
+        match concord_dns::admit(query) {
+            concord_dns::Admission::Ignore => None,
+            concord_dns::Admission::Reply(reply) => Some(reply),
+            concord_dns::Admission::Accept => {
+                runtime
+                    .dns
+                    .handle_query(query, concord_common::Initiator::App)
+                    .await
+            }
+        }
+    }
+
     pub fn flush_fake_ip(&self) {
         if let Some(runtime) = self.runtime() {
             runtime.dns.flush_fake_ip();

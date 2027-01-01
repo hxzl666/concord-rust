@@ -196,6 +196,22 @@ pub(crate) fn host_owns_controller(
         ),
         ("secret", !std::mem::take(&mut general.secret).is_empty()),
         (
+            "external-controller-tls",
+            !std::mem::take(&mut general.external_controller_tls).is_empty(),
+        ),
+        (
+            "external-controller-unix",
+            !std::mem::take(&mut general.external_controller_unix).is_empty(),
+        ),
+        (
+            "external-controller-routing-mark",
+            std::mem::take(&mut general.external_controller_routing_mark) != 0,
+        ),
+        (
+            "external-doh-server",
+            !std::mem::take(&mut general.external_doh_server).is_empty(),
+        ),
+        (
             "external-controller-cors",
             std::mem::take(&mut general.external_controller_cors)
                 != concord_config::general::ControllerCors::default(),

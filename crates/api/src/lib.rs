@@ -17,7 +17,8 @@ pub use concord_engine::{
     UpdateRequest as ConfigUpdate,
 };
 pub use control::{
-    Control, ControlOptions, ControllerOverrides, ControllerSettings, Reload, StartedProfile,
+    Control, ControlOptions, ControllerOverrides, ControllerSettings, ControllerTls, Reload,
+    StartedProfile,
 };
 pub use convert::connection_info;
 #[cfg(unix)]

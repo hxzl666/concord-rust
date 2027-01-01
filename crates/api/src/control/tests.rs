@@ -243,6 +243,7 @@ async fn v6_controller_overrides_and_inline_profile_survive_reload() {
         address: Some("127.0.0.1:19991".into()),
         secret: Some("cli-secret".into()),
         external_ui: Some("cli-ui".into()),
+        ..ControllerOverrides::default()
     });
     control
         .load_started_profile(
@@ -302,6 +303,7 @@ async fn v6_controller_overrides_and_inline_profile_survive_reload() {
         address: Some("127.0.0.1:19992".into()),
         secret: Some("should-not-apply".into()),
         external_ui: Some("should-not-apply".into()),
+        ..ControllerOverrides::default()
     });
     embedded_ctrl
         .config_apply_as(Origin::Host, ConfigApplyParams::default())

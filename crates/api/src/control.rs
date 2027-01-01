@@ -44,10 +44,43 @@ pub struct ControlOptions {
     pub profile_controller: bool,
 }
 
-/// Where the external controller listens; an empty address opens nothing.
+/// The `tls` section's server identity for the `external-controller-tls` listener:
+/// inline PEM or a path under the home directory, as mihomo reads each field.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ControllerTls {
+    pub certificate: String,
+    pub private_key: String,
+    pub client_auth_type: String,
+    pub client_auth_cert: String,
+    pub ech_key: String,
+}
+
+impl std::fmt::Debug for ControllerTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControllerTls")
+            .field("certificate", &self.certificate)
+            .field("private_key", &"<redacted>")
+            .field("client_auth_type", &self.client_auth_type)
+            .field("client_auth_cert", &self.client_auth_cert)
+            .field("ech_key", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Where the external controller listens; an empty address opens nothing. The TLS and
+/// Unix listeners coexist with the plain one, as in mihomo; `doh_path` mounts a
+/// DNS-over-HTTPS endpoint on each of them without the secret, as mihomo's does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ControllerSettings {
     pub address: String,
+    pub tls_address: String,
+    pub unix_address: String,
+    pub routing_mark: u32,
+    pub doh_path: String,
+    pub tls: ControllerTls,
+    /// The home directory relative controller paths (the Unix socket, TLS files)
+    /// resolve under; empty where the host drives the core.
+    pub home: PathBuf,
     pub secret: String,
     pub cors: ControllerCors,
     pub external_ui: String,
@@ -59,6 +92,9 @@ pub struct ControllerSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ControllerOverrides {
     pub address: Option<String>,
+    pub tls_address: Option<String>,
+    pub unix_address: Option<String>,
+    pub routing_mark: Option<u32>,
     pub secret: Option<String>,
     pub external_ui: Option<String>,
 }
@@ -165,7 +201,11 @@ impl Control {
     }
 
     fn set_external_controller(&self, next: ControllerSettings) {
-        self.engine.set_rule_stats_enabled(!next.address.is_empty());
+        self.engine.set_rule_stats_enabled(
+            !next.address.is_empty()
+                || !next.tls_address.is_empty()
+                || !next.unix_address.is_empty(),
+        );
         self.controller.send_if_modified(|current| {
             if *current == next {
                 return false;
