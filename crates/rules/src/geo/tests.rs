@@ -1,7 +1,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
 
-use super::dat::testing::site;
+use super::dat::testing::{ip as ip_dat, site};
 use super::test_mmdb::{Value, build};
 use super::*;
 
@@ -96,6 +96,22 @@ fn sing_and_meta_layouts() {
     assert!(store.has_country(addr("2.9.9.9"), "ca") && store.has_country(addr("2.9.9.9"), "us"));
     assert!(!store.has_country(addr("2.9.9.9"), "cn"));
     assert_eq!(store.country_codes(addr("2.9.9.9")), ["us", "ca"]);
+}
+
+#[test]
+fn geoip_dat_serves_when_no_mmdb_is_present() {
+    let (dir, store) = store();
+    let mut bytes = ip_dat("cn", &[(&[1, 0, 0, 0], 8)], false);
+    bytes.extend(ip_dat("custom", &[(&[8, 8, 0, 0], 16)], false));
+    bytes.extend(ip_dat("not-cn", &[(&[1, 0, 0, 0], 8)], true));
+    std::fs::write(dir.path().join("GeoIP.dat"), bytes).unwrap();
+    store.ensure(GeoFile::Mmdb).unwrap();
+    assert!(store.has_country(addr("1.2.3.4"), "cn"));
+    assert!(!store.has_country(addr("1.2.3.4"), "not-cn"));
+    assert!(store.has_country(addr("8.8.4.4"), "custom"));
+    assert!(store.has_country(addr("8.8.4.4"), "not-cn"));
+    assert_eq!(store.country_codes(addr("::ffff:1.2.3.4")), ["cn"]);
+    assert!(store.in_use(GeoFile::Mmdb));
 }
 
 #[test]

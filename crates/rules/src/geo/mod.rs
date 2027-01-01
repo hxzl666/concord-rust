@@ -19,7 +19,7 @@ use concord_common::sync::lock;
 pub use dat::{DatError, SiteMatcher};
 pub use mmdb::AsnRecord;
 
-use dat::MatchPolarity;
+use dat::{IpDat, MatchPolarity};
 use mmdb::{AsnDb, IpDb, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -220,6 +220,7 @@ pub struct GeoStore {
     opener: ArcSwap<Arc<dyn GeoOpener>>,
     dir: ArcSwap<PathBuf>,
     mmdb: ArcSwapOption<IpDb>,
+    ip_dat: ArcSwapOption<IpDat>,
     asn: ArcSwapOption<AsnDb>,
     /// The configs hold the slots: a category is in use while one of them does.
     sites: Mutex<HashMap<String, Weak<SiteSlot>>>,
@@ -256,6 +257,7 @@ impl GeoStore {
             opener: ArcSwap::from_pointee(default),
             dir: ArcSwap::from_pointee(dir.into()),
             mmdb: ArcSwapOption::empty(),
+            ip_dat: ArcSwapOption::empty(),
             asn: ArcSwapOption::empty(),
             sites: Mutex::default(),
         }
@@ -342,7 +344,7 @@ impl GeoStore {
     /// Whether anything has asked for this resource, so it is worth keeping fresh.
     pub fn in_use(&self, file: GeoFile) -> bool {
         match file {
-            GeoFile::Mmdb => self.mmdb.load().is_some(),
+            GeoFile::Mmdb => self.mmdb.load().is_some() || self.ip_dat.load().is_some(),
             GeoFile::Asn => self.asn.load().is_some(),
             GeoFile::GeoSite => self.lock().values().any(|slot| slot.strong_count() > 0),
         }
@@ -350,13 +352,10 @@ impl GeoStore {
 
     pub fn reload(&self, file: GeoFile) -> Result<(), GeoError> {
         match file {
-            GeoFile::Mmdb => {
-                let path = self.existing(file)?;
-                let source = self.open_source(&path, file)?;
-                let db = IpDb::from_source(source).map_err(|m| mmdb::invalid(file, m))?;
-                self.mmdb.store(Some(Arc::new(db)));
-                Ok(())
-            }
+            GeoFile::Mmdb => match self.reload_mmdb(file) {
+                Ok(()) => Ok(()),
+                Err(err) => self.load_ip_dat().map_err(|_| err),
+            },
             GeoFile::Asn => {
                 let path = self.existing(file)?;
                 let source = self.open_source(&path, file)?;
@@ -377,6 +376,36 @@ impl GeoStore {
         }
     }
 
+    fn reload_mmdb(&self, file: GeoFile) -> Result<(), GeoError> {
+        let path = self.existing(file)?;
+        let source = self.open_source(&path, file)?;
+        let db = IpDb::from_source(source).map_err(|m| mmdb::invalid(file, m))?;
+        self.mmdb.store(Some(Arc::new(db)));
+        Ok(())
+    }
+
+    /// `GeoIP.dat` beside the mmdb, read only while no mmdb is loaded.
+    fn load_ip_dat(&self) -> Result<(), GeoError> {
+        let dir = self.dir.load_full();
+        let path = ["GeoIP.dat", "GEOIP.dat", "geoip.dat"]
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|path| path.is_file())
+            .ok_or_else(|| GeoError::Missing {
+                file: GeoFile::Mmdb,
+                path: dir.join("GeoIP.dat"),
+            })?;
+        let file = (**self.opener.load())
+            .open_file(&path)
+            .map_err(|err| decode_error(&path, &format!("failed to open file: {err}")))?;
+        let dat = IpDat::load(file, DEFAULT_GEO_LIMIT).map_err(|source| GeoError::DecodeSite {
+            file: "GeoIP.dat".to_string(),
+            source: Arc::new(source),
+        })?;
+        self.ip_dat.store(Some(Arc::new(dat)));
+        Ok(())
+    }
+
     fn open_source(&self, path: &Path, file: GeoFile) -> Result<Source, GeoError> {
         (**self.opener.load())
             .open_bytes(path)
@@ -386,7 +415,7 @@ impl GeoStore {
 
     pub fn ensure(&self, file: GeoFile) -> Result<(), GeoError> {
         let loaded = match file {
-            GeoFile::Mmdb => self.mmdb.load().is_some(),
+            GeoFile::Mmdb => self.mmdb.load().is_some() || self.ip_dat.load().is_some(),
             GeoFile::Asn => self.asn.load().is_some(),
             GeoFile::GeoSite => {
                 self.existing(file)?;
@@ -397,10 +426,13 @@ impl GeoStore {
     }
 
     pub fn has_country(&self, ip: IpAddr, country: &str) -> bool {
-        self.mmdb
+        if let Some(db) = self.mmdb.load().as_ref() {
+            return db.any_code(ip, |code| code == country);
+        }
+        self.ip_dat
             .load()
             .as_ref()
-            .is_some_and(|db| db.any_code(ip, |code| code == country))
+            .is_some_and(|dat| dat.has_country(unmap(ip), country))
     }
 
     pub fn country_codes(&self, ip: IpAddr) -> Vec<String> {
@@ -411,6 +443,8 @@ impl GeoStore {
                 codes.push(code.to_string());
                 false
             });
+        } else if let Some(dat) = self.ip_dat.load().as_ref() {
+            codes = dat.country_codes(ip);
         }
         codes
     }

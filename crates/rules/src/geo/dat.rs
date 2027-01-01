@@ -1,6 +1,8 @@
 //! `GeoSite.dat`: a v2ray protobuf list, read one category at a time.
 
+use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::net::IpAddr;
 
 use aho_corasick::AhoCorasick;
 use concord_common::budget::{BudgetExceeded, check_slice_len};
@@ -334,6 +336,142 @@ impl SiteMatcher {
     }
 }
 
+#[derive(Clone, PartialEq, prost::Message)]
+struct Cidr {
+    #[prost(bytes = "vec", tag = "1")]
+    ip: Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    prefix: u32,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct GeoIpEntry {
+    #[prost(string, tag = "1")]
+    country_code: String,
+    #[prost(message, repeated, tag = "2")]
+    cidr: Vec<Cidr>,
+    #[prost(bool, tag = "3")]
+    inverse_match: bool,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct GeoIpList {
+    #[prost(message, repeated, tag = "1")]
+    entry: Vec<GeoIpEntry>,
+}
+
+/// `GeoIP.dat` (the v2ray format mihomo reads under `geodata-mode`), held as
+/// sorted address ranges per code. Concord consults it only when no mmdb is
+/// loaded, so a profile carrying just the `.dat` file still matches `GEOIP`.
+#[derive(Debug, Default)]
+pub(crate) struct IpDat {
+    // (first, last) as u128; IPv4 addresses sit in the low 32 bits.
+    ranges: HashMap<String, (bool, Vec<(u128, u128)>)>,
+}
+
+impl IpDat {
+    pub(crate) fn load<R: Read>(mut reader: R, limit: u64) -> Result<IpDat, DatError> {
+        let mut bytes = Vec::new();
+        reader
+            .by_ref()
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(DatError::Read)?;
+        if bytes.len() as u64 > limit {
+            return Err(DatError::Budget(BudgetExceeded {
+                limit,
+                attempted: bytes.len() as u64,
+            }));
+        }
+        let list = GeoIpList::decode(bytes.as_slice()).map_err(|_| DatError::Invalid)?;
+        let mut dat = IpDat::default();
+        for entry in list.entry {
+            let code = entry.country_code.to_lowercase();
+            if code.is_empty() {
+                return Err(DatError::Invalid);
+            }
+            let slot = dat
+                .ranges
+                .entry(code)
+                .or_insert((entry.inverse_match, Vec::new()));
+            slot.0 |= entry.inverse_match;
+            for cidr in entry.cidr {
+                slot.1.push(cidr_range(&cidr)?);
+            }
+        }
+        for (_, ranges) in dat.ranges.values_mut() {
+            ranges.sort_unstable();
+            let mut merged: Vec<(u128, u128)> = Vec::with_capacity(ranges.len());
+            for &(first, last) in ranges.iter() {
+                match merged.last_mut() {
+                    Some((_, end)) if first <= end.saturating_add(1) => {
+                        *end = (*end).max(last);
+                    }
+                    _ => merged.push((first, last)),
+                }
+            }
+            *ranges = merged;
+        }
+        Ok(dat)
+    }
+
+    fn contains(ranges: &[(u128, u128)], value: u128) -> bool {
+        let at = ranges.partition_point(|(first, _)| *first <= value);
+        at > 0 && value <= ranges[at - 1].1
+    }
+
+    pub(crate) fn has_country(&self, ip: IpAddr, country: &str) -> bool {
+        self.ranges
+            .get(country)
+            .is_some_and(|(inverse, ranges)| Self::contains(ranges, ip_value(ip)) != *inverse)
+    }
+
+    pub(crate) fn country_codes(&self, ip: IpAddr) -> Vec<String> {
+        let value = ip_value(ip);
+        let mut codes: Vec<String> = self
+            .ranges
+            .iter()
+            .filter(|(_, (inverse, ranges))| Self::contains(ranges, value) != *inverse)
+            .map(|(code, _)| code.clone())
+            .collect();
+        codes.sort();
+        codes
+    }
+}
+
+fn ip_value(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(v4) => u128::from(u32::from(v4)),
+        IpAddr::V6(v6) => u128::from(v6),
+    }
+}
+
+fn cidr_range(cidr: &Cidr) -> Result<(u128, u128), DatError> {
+    let (value, bits) = match cidr.ip.len() {
+        4 => (
+            u128::from(u32::from_be_bytes(cidr.ip[..4].try_into().unwrap())),
+            32,
+        ),
+        16 => (u128::from_be_bytes(cidr.ip[..16].try_into().unwrap()), 128),
+        _ => return Err(DatError::Invalid),
+    };
+    if cidr.prefix > bits {
+        return Err(DatError::Invalid);
+    }
+    let host = bits - cidr.prefix;
+    let first = if host == 128 {
+        0
+    } else {
+        value >> host << host
+    };
+    let last = if host == 128 {
+        u128::MAX
+    } else {
+        first | ((1u128 << host) - 1)
+    };
+    Ok((first, last))
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
@@ -354,6 +492,25 @@ pub(crate) mod testing {
                         .collect(),
                 })
                 .collect(),
+        };
+        let body = entry.encode_to_vec();
+        let mut out = vec![10];
+        write_varint(&mut out, body.len() as u64);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    pub(crate) fn ip(code: &str, cidrs: &[(&[u8], u32)], inverse: bool) -> Vec<u8> {
+        let entry = GeoIpEntry {
+            country_code: code.to_uppercase(),
+            cidr: cidrs
+                .iter()
+                .map(|(ip, prefix)| Cidr {
+                    ip: ip.to_vec(),
+                    prefix: *prefix,
+                })
+                .collect(),
+            inverse_match: inverse,
         };
         let body = entry.encode_to_vec();
         let mut out = vec![10];
