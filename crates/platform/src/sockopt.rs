@@ -1,5 +1,5 @@
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use concord_common::RawSocket;
 use socket2::{Protocol, Socket};
@@ -181,6 +181,30 @@ pub fn set_routing_mark(socket: &Socket, mark: u32) -> io::Result<()> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn set_routing_mark(_socket: &Socket, _mark: u32) -> io::Result<()> {
     Ok(())
+}
+
+/// Binds a TCP listener carrying `mark` as its `SO_MARK` (mihomo's
+/// `external-controller-routing-mark`, Linux only; zero sets none), with the reuse
+/// and backlog a Go `net.Listen` listener gets. The socket is nonblocking, ready
+/// for tokio's `TcpListener::from_std`.
+pub fn bind_tcp_listener(addr: SocketAddr, mark: u32) -> io::Result<std::net::TcpListener> {
+    let socket = Socket::new(
+        socket2::Domain::for_address(addr),
+        socket2::Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    if addr.is_ipv6() {
+        let _ = socket.set_only_v6(false);
+    }
+    if mark != 0 {
+        set_routing_mark(&socket, mark)?;
+    }
+    socket.bind(&addr.into())?;
+    socket.listen(i32::MAX)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
 }
 
 /// tcp-brutal's `TCP_BRUTAL_PARAMS` (sing-mux `brutal_linux.go:20`).
@@ -416,6 +440,17 @@ mod tests {
             "ff02::1",
         ] {
             assert!(!is_global_unicast(text.parse().unwrap()), "{text}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_bound_tcp_listener_carries_its_routing_mark() {
+        match bind_tcp_listener("127.0.0.1:0".parse().unwrap(), 0x1234) {
+            Ok(listener) => {
+                assert_eq!(socket2::SockRef::from(&listener).mark().unwrap(), 0x1234);
+            }
+            Err(err) => assert_eq!(err.kind(), io::ErrorKind::PermissionDenied),
         }
     }
 

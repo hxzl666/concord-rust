@@ -498,6 +498,34 @@ mod tests {
         assert!(!lock(&platform.protected).is_empty());
     }
 
+    /// `routing-mark` is a real `SO_MARK` on the outbound socket, TCP and UDP,
+    /// for a global-unicast destination only, as mihomo's dialer sets it
+    /// (`component/dialer/mark_linux.go`); loopback destinations stay unmarked.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test]
+    async fn the_routing_mark_is_set_on_outbound_sockets() {
+        let platform = Arc::new(FakePlatform::default());
+        let factory = sockets(&platform);
+        let opts = SockOpts {
+            routing_mark: Some(0x1234),
+            ..SockOpts::default()
+        };
+        match factory.bind_udp("203.0.113.1".parse().unwrap(), &opts) {
+            Ok(socket) => {
+                assert_eq!(socket2::SockRef::from(&socket).mark().unwrap(), 0x1234);
+            }
+            Err(err) => assert_eq!(err.kind(), io::ErrorKind::PermissionDenied),
+        }
+        match factory.open_tcp("203.0.113.1:443".parse().unwrap(), &opts) {
+            Ok((socket, _)) => assert_eq!(socket.mark().unwrap(), 0x1234),
+            Err(err) => assert_eq!(err.kind(), io::ErrorKind::PermissionDenied),
+        }
+        let (socket, _) = factory
+            .open_tcp("127.0.0.1:443".parse().unwrap(), &opts)
+            .unwrap();
+        assert_eq!(socket.mark().unwrap(), 0);
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_socket_refused_before_the_vpn_is_protected_when_it_comes_up() {
