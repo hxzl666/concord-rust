@@ -186,10 +186,6 @@ impl Half {
         matches!(self.phase, Phase::Finished)
     }
 
-    fn half_closed(&self) -> bool {
-        matches!(self.phase, Phase::ReadDone | Phase::Finished)
-    }
-
     fn take_progress(&mut self) -> bool {
         std::mem::replace(&mut self.progressed, false)
     }
@@ -641,9 +637,6 @@ impl CopyState {
                 if had_activity {
                     self.deadline.note_activity();
                 }
-                if let Some(err) = self.deadline.check_half_closed_expired() {
-                    return Poll::Ready(RelayEnd::Error(err));
-                }
                 return Poll::Pending;
             };
             let mut progressed = false;
@@ -652,6 +645,9 @@ impl CopyState {
                     Poll::Ready(Err(err)) => return Poll::Ready(RelayEnd::Error(err)),
                     Poll::Ready(Ok(Step::Progress)) => progressed = true,
                     Poll::Ready(Ok(Step::Finished)) => {
+                        // Finishing may have ended the other stream whole;
+                        // poll it again before waiting on it.
+                        progressed = true;
                         self.first_finished.get_or_insert(Direction::Upload);
                     }
                     Poll::Pending => {}
@@ -662,6 +658,9 @@ impl CopyState {
                     Poll::Ready(Err(err)) => return Poll::Ready(RelayEnd::Error(err)),
                     Poll::Ready(Ok(Step::Progress)) => progressed = true,
                     Poll::Ready(Ok(Step::Finished)) => {
+                        // Finishing may have ended the other stream whole;
+                        // poll it again before waiting on it.
+                        progressed = true;
                         self.first_finished.get_or_insert(Direction::Download);
                     }
                     Poll::Pending => {}
@@ -672,9 +671,6 @@ impl CopyState {
             }
             if self.up.finished() && self.down.finished() {
                 return Poll::Ready(RelayEnd::Eof);
-            }
-            if self.up.half_closed() || self.down.half_closed() {
-                self.deadline.mark_half_closed();
             }
             if !progressed {
                 break;
@@ -694,8 +690,9 @@ impl CopyState {
 }
 
 /// Copies both ways until both sides have closed. When one side reaches EOF its
-/// write half is shut down on the other stream, and the other direction runs until its own EOF
-/// or the half-close drain deadline expires.
+/// write half is shut down on the other stream, and the other direction runs until its own EOF,
+/// bounded only by the idle timeout. A stream that cannot half-close ends whole on that
+/// shutdown, so its read side ends too and both directions close at once.
 pub async fn relay(
     a: BoxStream,
     b: BoxStream,

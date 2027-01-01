@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use concord_common::sync::lock;
 use tokio::io::{
@@ -144,7 +144,7 @@ async fn cancelling_ends_the_relay_and_closes_both_streams() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_half_closed_connection_carries_the_open_direction_until_its_peer_closes() {
+async fn a_half_closed_connection_carries_the_open_direction_long_after_eof() {
     let (a, mut a_far) = pair(1024);
     let (b, mut b_far) = pair(1024);
     let meter = Counters::default();
@@ -154,7 +154,7 @@ async fn a_half_closed_connection_carries_the_open_direction_until_its_peer_clos
     let peer = async {
         let mut eof = Vec::new();
         b_far.read_to_end(&mut eof).await.unwrap();
-        tokio::time::sleep(timeout::HALF_CLOSE_TIMEOUT - Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
         b_far.write_all(b"late").await.unwrap();
         b_far.shutdown().await.unwrap();
         let mut got = Vec::new();
@@ -164,6 +164,106 @@ async fn a_half_closed_connection_carries_the_open_direction_until_its_peer_clos
     let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
     assert!(matches!(outcome.end, RelayEnd::Eof), "{:?}", outcome.end);
     assert_eq!(outcome.download, 4);
+}
+
+/// A stream that cannot half-close, as `without_half_close` streams behave:
+/// shutdown ends the whole stream, so reads end with it.
+struct WholeClose {
+    inner: DuplexStream,
+    ended: std::sync::Arc<AtomicBool>,
+    reader: std::sync::Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+}
+
+impl AsyncRead for WholeClose {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.ended.load(Ordering::Relaxed) {
+            return Poll::Ready(Ok(()));
+        }
+        *lock(&self.reader) = Some(cx.waker().clone());
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for WholeClose {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.ended.store(true, Ordering::Relaxed);
+        if let Some(reader) = lock(&self.reader).take() {
+            reader.wake();
+        }
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+impl Stream for WholeClose {}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_without_half_close_closes_both_directions_at_once() {
+    for whole_close_first in [false, true] {
+        let (a_near, mut a_far) = duplex(1024);
+        let (b_near, mut b_far) = duplex(1024);
+        let ended = std::sync::Arc::new(AtomicBool::new(false));
+        let whole = |inner: DuplexStream| -> BoxStream {
+            Box::new(WholeClose {
+                inner,
+                ended: std::sync::Arc::clone(&ended),
+                reader: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            })
+        };
+        let (a, b): (BoxStream, BoxStream) = if whole_close_first {
+            (whole(a_near), Box::new(b_near))
+        } else {
+            (Box::new(a_near), whole(b_near))
+        };
+        let meter = Counters::default();
+        let cancel = CancellationToken::new();
+        let started = tokio::time::Instant::now();
+
+        // Close only the plain side; the shutdown reaching the whole-close
+        // stream ends its read side too, so neither direction waits.
+        if whole_close_first {
+            b_far.shutdown().await.unwrap();
+        } else {
+            a_far.shutdown().await.unwrap();
+        }
+        let outcome = relay(a, b, &meter, &cancel).await;
+        assert!(matches!(outcome.end, RelayEnd::Eof), "{:?}", outcome.end);
+        assert_eq!(
+            outcome.first_finished,
+            Some(if whole_close_first {
+                Direction::Download
+            } else {
+                Direction::Upload
+            })
+        );
+        assert!(ended.load(Ordering::Relaxed));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "closed at {:?}",
+            started.elapsed()
+        );
+        let mut buf = [0u8; 1];
+        if whole_close_first {
+            assert_eq!(a_far.read(&mut buf).await.unwrap(), 0);
+        } else {
+            assert_eq!(b_far.read(&mut buf).await.unwrap(), 0);
+        }
+    }
 }
 
 struct Broken;
@@ -1752,7 +1852,7 @@ async fn peeked_stream_reclassifies_within_one_half_poll_for_direct_and_tcp() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_half_closed_connection_times_out_when_the_open_peer_never_closes() {
+async fn a_half_closed_connection_is_reclaimed_by_the_idle_timeout() {
     let (a, mut a_far) = pair(1024);
     let (b, mut b_far) = pair(1024);
     let meter = Counters::default();
@@ -1773,20 +1873,20 @@ async fn a_half_closed_connection_times_out_when_the_open_peer_never_closes() {
     let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
     let elapsed = started.elapsed();
     let RelayEnd::Error(err) = outcome.end else {
-        panic!("expected half-close timeout, got {:?}", outcome.end);
+        panic!("expected idle timeout, got {:?}", outcome.end);
     };
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     assert_eq!(outcome.first_finished, Some(Direction::Upload));
     assert_eq!(outcome.upload, 3);
     assert!(
-        elapsed >= timeout::HALF_CLOSE_TIMEOUT
-            && elapsed < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(1),
+        elapsed >= timeout::IDLE_TIMEOUT
+            && elapsed < timeout::IDLE_TIMEOUT + Duration::from_secs(1),
         "timed out at {elapsed:?}"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_half_closed_download_times_out_when_client_never_closes() {
+async fn a_half_closed_download_is_reclaimed_by_the_idle_timeout() {
     let (a, mut a_far) = pair(1024);
     let (b, mut b_far) = pair(1024);
     let meter = Counters::default();
@@ -1807,20 +1907,20 @@ async fn a_half_closed_download_times_out_when_client_never_closes() {
     let (outcome, ()) = tokio::join!(relay(a, b, &meter, &cancel), peer);
     let elapsed = started.elapsed();
     let RelayEnd::Error(err) = outcome.end else {
-        panic!("expected half-close timeout, got {:?}", outcome.end);
+        panic!("expected idle timeout, got {:?}", outcome.end);
     };
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     assert_eq!(outcome.first_finished, Some(Direction::Download));
     assert_eq!(outcome.download, 3);
     assert!(
-        elapsed >= timeout::HALF_CLOSE_TIMEOUT
-            && elapsed < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(1),
+        elapsed >= timeout::IDLE_TIMEOUT
+            && elapsed < timeout::IDLE_TIMEOUT + Duration::from_secs(1),
         "timed out at {elapsed:?}"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_half_closed_connection_times_out_even_if_the_peer_keeps_trickling() {
+async fn a_half_closed_connection_keeps_trickling_until_the_peer_closes() {
     let (a, mut a_far) = pair(1024);
     let (b, mut b_far) = pair(1024);
     let meter = Counters::default();
@@ -1833,31 +1933,25 @@ async fn a_half_closed_connection_times_out_even_if_the_peer_keeps_trickling() {
         let mut eof = Vec::new();
         b_far.read_to_end(&mut eof).await.unwrap();
         let mut seen = 0u64;
-        loop {
+        for _ in 0..12 {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if b_far.write_all(b"x").await.is_err() {
-                break;
-            }
+            b_far.write_all(b"x").await.unwrap();
             let mut one = [0u8; 1];
-            match a_far.read(&mut one).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => seen += n as u64,
-            }
+            assert_eq!(a_far.read(&mut one).await.unwrap(), 1);
+            seen += 1;
         }
+        b_far.shutdown().await.unwrap();
         seen
     };
     let (outcome, seen) = tokio::join!(relay(a, b, &meter, &cancel), peer);
-    let elapsed = started.elapsed();
-    let RelayEnd::Error(err) = outcome.end else {
-        panic!("expected half-close timeout, got {:?}", outcome.end);
-    };
-    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(outcome.end, RelayEnd::Eof), "{:?}", outcome.end);
     assert_eq!(outcome.first_finished, Some(Direction::Upload));
-    assert!(seen >= 5, "peer trickled {seen} bytes before deadline");
+    assert_eq!(seen, 12);
+    assert_eq!(outcome.download, 12);
     assert!(
-        elapsed >= timeout::HALF_CLOSE_TIMEOUT
-            && elapsed < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(6),
-        "timed out at {elapsed:?}"
+        started.elapsed() >= Duration::from_secs(60),
+        "ended at {:?}",
+        started.elapsed()
     );
 }
 
@@ -1995,7 +2089,8 @@ async fn half_close_churn_reclaims_all_abandoned_connections() {
                     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
                     assert_eq!(outcome.first_finished, Some(Direction::Upload));
                     assert!(
-                        started.elapsed() < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(2)
+                        started.elapsed() >= timeout::IDLE_TIMEOUT
+                            && started.elapsed() < timeout::IDLE_TIMEOUT + Duration::from_secs(2)
                     );
                 }
                 // Server half-closes; client never sends EOF.
@@ -2017,10 +2112,11 @@ async fn half_close_churn_reclaims_all_abandoned_connections() {
                     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
                     assert_eq!(outcome.first_finished, Some(Direction::Download));
                     assert!(
-                        started.elapsed() < timeout::HALF_CLOSE_TIMEOUT + Duration::from_secs(2)
+                        started.elapsed() >= timeout::IDLE_TIMEOUT
+                            && started.elapsed() < timeout::IDLE_TIMEOUT + Duration::from_secs(2)
                     );
                 }
-                // Normal half-close that finishes draining well before the 30s deadline.
+                // Normal half-close that finishes draining on its own EOF.
                 _ => {
                     let peer = async {
                         a_far.write_all(b"normal-req").await.unwrap();
