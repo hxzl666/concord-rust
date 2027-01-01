@@ -3495,3 +3495,182 @@ async fn reload_and_restart_flush_responses_before_rebinding_controller() {
     rig.stop.cancel();
     rig.served.await.unwrap();
 }
+
+fn dns_wire_query(name: &str) -> Vec<u8> {
+    let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in name.split('.') {
+        query.push(u8::try_from(label.len()).unwrap());
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.extend_from_slice(&[0, 0, 1, 0, 1]);
+    query
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_unix_controller_and_doh_answer_without_the_secret() {
+    use base64::Engine as _;
+    let profile = format!(
+        "{PROFILE}hosts:\n  a.test: 1.2.3.4\ndns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [127.0.0.1:1]\nexternal-controller-unix: ctl.sock\nexternal-doh-server: /dns-query\n"
+    );
+    let rig = Rig::with_profile(true, &profile).await;
+    // The plain listener still wants the secret.
+    assert_eq!(
+        raw(rig.port, "GET", "/version", &[], None).await.status,
+        401
+    );
+
+    // The Unix socket serves the same routes with no secret, as mihomo's does,
+    // and is owner-only where mihomo chmods 0666.
+    let socket_path = rig._dir.path().join("ctl.sock");
+    let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+    stream
+        .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    timeout(PATIENCE, stream.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.contains("\"meta\":true"), "{text}");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&socket_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // DoH by GET and POST, no secret on either, answered from hosts.
+    let query = dns_wire_query("a.test");
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&query);
+    let mut stream = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "GET /dns-query?dns={encoded} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    timeout(PATIENCE, stream.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let head = String::from_utf8_lossy(&bytes[..split]).to_ascii_lowercase();
+    assert!(head.contains("200"), "{head}");
+    assert!(head.contains("application/dns-message"), "{head}");
+    let answer = &bytes[split..];
+    assert_eq!(&answer[..2], &[0x12, 0x34]);
+    assert_eq!(&answer[answer.len() - 4..], &[1, 2, 3, 4]);
+
+    let mut stream = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    let head = format!(
+        "POST /dns-query HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\n\r\n",
+        query.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&query).await.unwrap();
+    let mut bytes = Vec::new();
+    timeout(PATIENCE, stream.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert!(String::from_utf8_lossy(&bytes[..split]).contains("200"));
+    assert_eq!(&bytes[bytes.len() - 4..], &[1, 2, 3, 4]);
+
+    // A POST with the wrong content type is refused as mihomo refuses it.
+    let reply = raw_text(
+        rig.port,
+        "POST",
+        "/dns-query",
+        &[("Content-Type", "text/plain")],
+        "x",
+    )
+    .await;
+    assert_eq!(reply.status, 500);
+    rig.control.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tls_controller_serves_the_same_routes_over_https() {
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let indent = |pem: &str| {
+        pem.lines()
+            .map(|line| format!("    {line}\n"))
+            .collect::<String>()
+    };
+    let tls_port = port_to_bind_later();
+    let profile = format!(
+        "{PROFILE}external-controller-tls: 127.0.0.1:{tls_port}\ntls:\n  certificate: |\n{}  private-key: |\n{}",
+        indent(&made.cert.pem()),
+        indent(&made.signing_key.serialize_pem())
+    );
+    let rig = Rig::with_profile(true, &profile).await;
+    rig.wait_open(tls_port).await;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(made.cert.der().clone()).unwrap();
+    let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    client.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+    let stream = TcpStream::connect(("127.0.0.1", tls_port)).await.unwrap();
+    let mut stream = connector
+        .connect("localhost".try_into().unwrap(), stream)
+        .await
+        .unwrap();
+    // No secret over HTTPS is refused, with it the routes answer.
+    stream
+        .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    timeout(PATIENCE, stream.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&bytes).starts_with("HTTP/1.1 401"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let stream = TcpStream::connect(("127.0.0.1", tls_port)).await.unwrap();
+    let mut stream = connector
+        .connect("localhost".try_into().unwrap(), stream)
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            format!(
+                "GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n",
+                rig.secret
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    timeout(PATIENCE, stream.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.contains("\"meta\":true"), "{text}");
+    rig.control.shutdown().await;
+}

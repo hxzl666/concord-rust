@@ -16,6 +16,8 @@ concord-api = { workspace = true }
 concord-common = { workspace = true, features = ["io"] }
 concord-platform = { workspace = true }
 concord-proto = { workspace = true }
+concord-tls = { workspace = true }
+base64 = { workspace = true }
 bytes = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
@@ -32,7 +34,11 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
 concord-engine = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
 concord-test-support = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }

@@ -32,6 +32,8 @@ pub struct Routes {
     pub sessions: Tasks,
     pub external_ui: String,
     pub external_ui_name: String,
+    /// The `external-doh-server` mount path, where one is served.
+    pub doh_path: Option<String>,
 }
 
 impl Routes {
@@ -533,6 +535,64 @@ impl Routes {
                 error(StatusCode::BAD_REQUEST, "invalid query type")
             }
             Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.message),
+        }
+    }
+
+    /// mihomo's `hub/route/doh.go`: a wire DNS query by GET `?dns=` (base64url,
+    /// unpadded) or POST `application/dns-message`, answered with the wire reply.
+    /// Mounted outside the secret, as mihomo mounts it.
+    pub async fn doh(&self, request: Request<Incoming>) -> Response<Body> {
+        use base64::Engine as _;
+        let plain = |status: StatusCode, text: &str| {
+            let mut response = Response::new(crate::http::full(text.to_string()));
+            *response.status_mut() = status;
+            response.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            response
+        };
+        let query = match *request.method() {
+            Method::GET => {
+                let encoded = query(request.uri(), "dns").unwrap_or_default();
+                match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded) {
+                    Ok(query) => query,
+                    Err(err) => {
+                        return plain(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+                    }
+                }
+            }
+            Method::POST => {
+                let content_type = request
+                    .headers()
+                    .get(http::header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                if content_type != "application/dns-message" {
+                    return plain(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "content type must be application/dns-message",
+                    );
+                }
+                // RFC 8484's largest DNS message; mihomo reads no more than this.
+                let body = Limited::new(request.into_body(), 65535);
+                match timeout(CLIENT_TIMEOUT, body.collect()).await {
+                    Ok(Ok(bytes)) => bytes.to_bytes().to_vec(),
+                    _ => return plain(StatusCode::INTERNAL_SERVER_ERROR, "dns query failed"),
+                }
+            }
+            _ => return plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+        };
+        match self.control.dns_wire_query(&query).await {
+            Some(reply) => {
+                let mut response = Response::new(crate::http::full(reply));
+                response.headers_mut().insert(
+                    http::header::CONTENT_TYPE,
+                    http::HeaderValue::from_static("application/dns-message"),
+                );
+                response
+            }
+            None => plain(StatusCode::INTERNAL_SERVER_ERROR, "dns query failed"),
         }
     }
 
