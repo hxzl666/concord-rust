@@ -2530,6 +2530,24 @@
             "type": "string"
           }
         },
+        "inet4Address": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "inet6Address": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "routeAddress": {
           "type": [
             "array",
@@ -2881,6 +2899,18 @@
           "type": "boolean"
         },
         "dnsHijack": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inet4Address": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inet6Address": {
           "type": "array",
           "items": {
             "type": "string"
