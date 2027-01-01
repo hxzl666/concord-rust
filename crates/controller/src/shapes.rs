@@ -20,6 +20,27 @@ use time::{OffsetDateTime, UtcOffset};
 /// Go's zero `time.Time`, which mihomo writes for a provider never updated.
 const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 
+/// A rule's hit/miss stamp: whole seconds in local time, as mihomo's
+/// `time.Time` marshals; never hit is Go's zero time, not the epoch.
+fn rule_time(seconds: i64) -> String {
+    if seconds <= 0 {
+        return ZERO_TIME.to_string();
+    }
+    let at = OffsetDateTime::from_unix_timestamp(seconds).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let offset = UtcOffset::from_whole_seconds(local_utc_offset(seconds)).unwrap_or(UtcOffset::UTC);
+    at.to_offset(offset)
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| ZERO_TIME.to_string())
+}
+
+struct RuleTime(i64);
+
+impl Serialize for RuleTime {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&rule_time(self.0))
+    }
+}
+
 pub fn time(millis: i64) -> String {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
         .ok()
@@ -325,9 +346,9 @@ struct Rule<'a> {
 struct RuleExtra {
     disabled: bool,
     hit_count: u64,
-    hit_at: Rfc3339Time,
+    hit_at: RuleTime,
     miss_count: u64,
-    miss_at: Rfc3339Time,
+    miss_at: RuleTime,
 }
 
 fn rule_seq_at<S: Serializer>(
@@ -344,9 +365,9 @@ fn rule_seq_at<S: Serializer>(
         extra: RuleExtra {
             disabled: rule.disabled,
             hit_count: rule.hit_count,
-            hit_at: Rfc3339Time(rule.hit_at.saturating_mul(1000)),
+            hit_at: RuleTime(rule.hit_at),
             miss_count: rule.miss_count,
-            miss_at: Rfc3339Time(rule.miss_at.saturating_mul(1000)),
+            miss_at: RuleTime(rule.miss_at),
         },
     }))
 }
@@ -544,6 +565,12 @@ fn insert_tun_optional_fields(
     }
     if state.strict_route {
         tun.insert("strict-route".into(), json!(true));
+    }
+    if !state.inet4_address.is_empty() {
+        tun.insert("inet4-address".into(), json!(state.inet4_address));
+    }
+    if !state.inet6_address.is_empty() {
+        tun.insert("inet6-address".into(), json!(state.inet6_address));
     }
     if !state.route_address.is_empty() {
         tun.insert("route-address".into(), json!(state.route_address));
@@ -1106,9 +1133,9 @@ pub(crate) mod tests {
                     "extra": {
                         "disabled": rule.disabled,
                         "hitCount": rule.hit_count,
-                        "hitAt": time(rule.hit_at.saturating_mul(1000)),
+                        "hitAt": rule_time(rule.hit_at),
                         "missCount": rule.miss_count,
-                        "missAt": time(rule.miss_at.saturating_mul(1000)),
+                        "missAt": rule_time(rule.miss_at),
                     },
                 })
             })

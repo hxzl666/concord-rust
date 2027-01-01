@@ -14,17 +14,17 @@ Concord is a proxy core written in Rust: it reads Clash configurations, routes t
 
 Published benchmark comparisons against the Go cores mihomo and `sing-box`, methodology, and uncovered areas are in [docs/performance.md](docs/performance.md). Numbers are measured on specific platforms/paths and are not guarantees for all scenarios.
 
-## Download (v0.2.1)
+## Download (v0.2.2)
 
 Download `SHA256SUMS` and the matching build from [Releases](https://github.com/hxzl666/concord-rust/releases), and verify the SHA256 checksum matches before use (Linux/macOS: `shasum -a 256 <file>`; Windows: `Get-FileHash <file> -Algorithm SHA256`).
 
 | Platform | Asset | Notes |
 |---|---|---|
-| Linux x86_64 / aarch64 | `concord-v0.2.1-<arch>-unknown-linux-gnu{,.tar.gz}` | glibc build |
-| Linux x86_64 / aarch64 | `concord-v0.2.1-<arch>-unknown-linux-musl{,.tar.gz}` | Static musl build (OpenWrt profile) |
+| Linux x86_64 / aarch64 | `concord-v0.2.2-<arch>-unknown-linux-gnu{,.tar.gz}` | glibc build |
+| Linux x86_64 / aarch64 | `concord-v0.2.2-<arch>-unknown-linux-musl{,.tar.gz}` | Static musl build (OpenWrt profile) |
 | OpenWrt / OpenClash | `clash_meta-aarch64-musl`, `clash_meta-x86_64-musl` | Raw binary, installed to `/etc/openclash/core/clash_meta` |
-| Windows x86_64 / aarch64 | `concord-v0.2.1-<arch>-pc-windows-msvc{.exe,.zip}` | |
-| macOS x86_64 | `concord-v0.2.1-x86_64-apple-darwin{,.tar.gz}` | macOS 13+; arm64 asset may be missing if the macOS arm64 runner is unavailable |
+| Windows x86_64 / aarch64 | `concord-v0.2.2-<arch>-pc-windows-msvc{.exe,.zip}` | |
+| macOS x86_64 | `concord-v0.2.2-x86_64-apple-darwin{,.tar.gz}` | macOS 13+; arm64 asset may be missing if the macOS arm64 runner is unavailable |
 
 Binaries are unsigned and macOS builds are not notarized; files downloaded via a browser must have quarantine removed first: `xattr -d com.apple.quarantine <file>`. On Linux/macOS, run `chmod +x <file>` after downloading. When an archive includes the Tailscale library, it must stay in the same directory as the executable (its hash is verified); musl/OpenClash builds do not compile in Tailscale (`tsnet`), so `mesh.tailscale` is unavailable on routers. Android `libconcord.so` is built with the NDK by embedding apps and is not in release assets. See [CHANGELOG.md](CHANGELOG.md) for changes across versions.
 

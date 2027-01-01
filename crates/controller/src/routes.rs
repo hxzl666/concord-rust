@@ -40,9 +40,7 @@ impl Routes {
         let path = segments(request.uri().path());
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         match (&method, path.as_slice()) {
-            (&Method::GET, []) => {
-                json(&json!({ "hello": self.control.info().server.implementation }))
-            }
+            (&Method::GET, []) => json(&json!({ "hello": "clash.meta" })),
             (&Method::GET, ["version"]) => json(&json!({
                 "meta": true,
                 "version": format!("v{}", self.control.info().server.version),
