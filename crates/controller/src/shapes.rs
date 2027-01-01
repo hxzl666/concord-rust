@@ -26,7 +26,7 @@ const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 /// stamp from before a daylight-saving change carries that offset; the
 /// instant it names is unchanged.
 fn rule_time(seconds: i64) -> String {
-    if seconds <= 0 {
+    if seconds == 0 {
         return ZERO_TIME.to_string();
     }
     let at = OffsetDateTime::from_unix_timestamp(seconds).unwrap_or(OffsetDateTime::UNIX_EPOCH);
@@ -822,6 +822,13 @@ pub(crate) mod tests {
     use concord_common::{ConnMeta, DnsMode, Host, InboundInfo, InboundKind};
 
     use super::*;
+
+    #[test]
+    fn only_the_zero_stamp_is_go_zero_time() {
+        assert_eq!(rule_time(0), ZERO_TIME);
+        let before_epoch = rule_time(-86_400);
+        assert!(before_epoch.starts_with("1969-"), "{before_epoch}");
+    }
 
     pub(crate) fn record(seq: u64) -> Arc<ConnRecord> {
         Arc::new(sparse(seq))
