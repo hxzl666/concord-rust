@@ -70,7 +70,7 @@ impl std::fmt::Debug for ControllerTls {
 /// Where the external controller listens; an empty address opens nothing. The TLS and
 /// Unix listeners coexist with the plain one, as in mihomo; `doh_path` mounts a
 /// DNS-over-HTTPS endpoint on each of them without the secret, as mihomo's does.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ControllerSettings {
     pub address: String,
     pub tls_address: String,
@@ -87,9 +87,27 @@ pub struct ControllerSettings {
     pub external_ui_name: String,
 }
 
+impl std::fmt::Debug for ControllerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControllerSettings")
+            .field("address", &self.address)
+            .field("tls_address", &self.tls_address)
+            .field("unix_address", &self.unix_address)
+            .field("routing_mark", &self.routing_mark)
+            .field("doh_path", &self.doh_path)
+            .field("tls", &self.tls)
+            .field("home", &self.home)
+            .field("secret", &"<redacted>")
+            .field("cors", &self.cors)
+            .field("external_ui", &self.external_ui)
+            .field("external_ui_name", &self.external_ui_name)
+            .finish()
+    }
+}
+
 /// Startup CLI/env overrides for standalone mode (`-ext-ctl`, `-ext-ui`, `-secret`).
 /// Applied over profile YAML in `Control::settle` when `loads == true`, surviving reloads.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ControllerOverrides {
     pub address: Option<String>,
     pub tls_address: Option<String>,
@@ -97,6 +115,19 @@ pub struct ControllerOverrides {
     pub routing_mark: Option<u32>,
     pub secret: Option<String>,
     pub external_ui: Option<String>,
+}
+
+impl std::fmt::Debug for ControllerOverrides {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControllerOverrides")
+            .field("address", &self.address)
+            .field("tls_address", &self.tls_address)
+            .field("unix_address", &self.unix_address)
+            .field("routing_mark", &self.routing_mark)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("external_ui", &self.external_ui)
+            .finish()
+    }
 }
 
 #[derive(Clone)]

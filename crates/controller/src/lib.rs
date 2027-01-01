@@ -138,9 +138,9 @@ async fn bind_all(settings: &ControllerSettings) -> Bound {
         unix_socket: None,
     };
     if !settings.address.is_empty() {
-        match bind_tcp(&settings.address, settings).await {
+        match bind_tcp(&settings.address, settings, false).await {
             Ok(listener) => {
-                log_tcp("RESTful API listening at", &listener, settings);
+                log_tcp("RESTful API listening at", &listener, settings, false);
                 bound
                     .listeners
                     .push((Listener::Plain(listener), secret.clone()));
@@ -148,17 +148,31 @@ async fn bind_all(settings: &ControllerSettings) -> Bound {
             Err(err) => tracing::error!("External controller listen error: {err}"),
         }
     }
-    if !settings.tls_address.is_empty() {
+    // mihomo opens the TLS listener only alongside the plain one: a profile
+    // naming `external-controller-tls` alone gets no TLS listener there.
+    if !settings.tls_address.is_empty() && settings.address.is_empty() {
+        tracing::error!(
+            "External controller tls listen error: external-controller-tls needs \
+             external-controller to also be set; not listening"
+        );
+    } else if !settings.tls_address.is_empty() {
         match tls_server(settings) {
-            Ok(server) => match bind_tcp(&settings.tls_address, settings).await {
-                Ok(listener) => {
-                    log_tcp("RESTful API tls listening at", &listener, settings);
-                    bound
-                        .listeners
-                        .push((Listener::Tls(listener, Arc::new(server)), secret.clone()));
+            Ok((server, authenticated)) => {
+                match bind_tcp(&settings.tls_address, settings, authenticated).await {
+                    Ok(listener) => {
+                        log_tcp(
+                            "RESTful API tls listening at",
+                            &listener,
+                            settings,
+                            authenticated,
+                        );
+                        bound
+                            .listeners
+                            .push((Listener::Tls(listener, Arc::new(server)), secret.clone()));
+                    }
+                    Err(err) => tracing::error!("External controller tls listen error: {err}"),
                 }
-                Err(err) => tracing::error!("External controller tls listen error: {err}"),
-            },
+            }
             Err(err) => tracing::error!("External controller tls listen error: {err}"),
         }
     }
@@ -183,10 +197,10 @@ async fn bind_all(settings: &ControllerSettings) -> Bound {
     bound
 }
 
-fn log_tcp(what: &str, listener: &TcpListener, settings: &ControllerSettings) {
+fn log_tcp(what: &str, listener: &TcpListener, settings: &ControllerSettings, authenticated: bool) {
     if let Ok(local) = listener.local_addr() {
         tracing::info!("{what}: {local}");
-        if settings.secret.is_empty() && !local.ip().is_loopback() {
+        if settings.secret.is_empty() && !authenticated && !local.ip().is_loopback() {
             tracing::warn!(
                 "the external controller at {local} has no secret, so anyone who can reach it controls the core"
             );
@@ -196,15 +210,20 @@ fn log_tcp(what: &str, listener: &TcpListener, settings: &ControllerSettings) {
 
 /// Binds one TCP controller address, carrying `external-controller-routing-mark`
 /// as the listening socket's `SO_MARK` on Linux, as mihomo's does.
-async fn bind_tcp(address: &str, settings: &ControllerSettings) -> io::Result<TcpListener> {
-    let targets = bind_target(address, &settings.secret)
+async fn bind_tcp(
+    address: &str,
+    settings: &ControllerSettings,
+    authenticated: bool,
+) -> io::Result<TcpListener> {
+    let targets = bind_target(address, &settings.secret, authenticated)
         .await
         .map_err(|err| match err {
             BindError::Insecure(exposed) => io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "external controller at {exposed} has no secret, refusing a non-loopback \
-                     address; set a secret or {ALLOW_INSECURE_ENV}=1 to allow it"
+                    "external controller at {exposed} has no secret and no required client \
+                     certificate, refusing a non-loopback address; set a secret or \
+                     {ALLOW_INSECURE_ENV}=1 to allow it"
                 ),
             ),
             BindError::Unresolvable(address) => io::Error::new(
@@ -225,15 +244,23 @@ async fn bind_tcp(address: &str, settings: &ControllerSettings) -> io::Result<Tc
 /// The TLS identity `external-controller-tls` presents, from the profile's `tls`
 /// section. Each field is inline PEM or a file under the home directory, tried as
 /// mihomo tries them: the certificate/key pair inline first, then as paths.
-fn tls_server(settings: &ControllerSettings) -> io::Result<TlsServer> {
+/// The server and whether it requires a verified client certificate, which
+/// authenticates the listener where a secret would.
+fn tls_server(settings: &ControllerSettings) -> io::Result<(TlsServer, bool)> {
     let tls = &settings.tls;
-    if tls.certificate.is_empty() || tls.private_key.is_empty() {
+    if tls.certificate.is_empty() != tls.private_key.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "external-controller-tls needs tls.certificate and tls.private-key",
+            "external-controller-tls needs tls.certificate and tls.private-key together",
         ));
     }
-    let (cert_pem, key_pem) =
+    // Neither named: mihomo's key pair loader makes an ephemeral self-signed
+    // identity rather than refusing the listener.
+    let (cert_pem, key_pem) = if tls.certificate.is_empty() {
+        let (cert, key) = concord_tls::server::self_signed_pem()
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+        (cert.into_bytes(), key.into_bytes())
+    } else {
         match Certs::new(tls.certificate.as_bytes(), tls.private_key.as_bytes()) {
             Ok(_) => (
                 tls.certificate.clone().into_bytes(),
@@ -243,7 +270,8 @@ fn tls_server(settings: &ControllerSettings) -> io::Result<TlsServer> {
                 read_material(settings, &tls.certificate, "certificate")?,
                 read_material(settings, &tls.private_key, "private-key")?,
             ),
-        };
+        }
+    };
     let certs: TcpCerts = if tls.ech_key.is_empty() {
         Arc::new(
             Certs::new(&cert_pem, &key_pem)
@@ -262,17 +290,31 @@ fn tls_server(settings: &ControllerSettings) -> io::Result<TlsServer> {
         )
         .into()
     };
+    // An unknown type is refused, never read as no client auth: a typo in a
+    // setting meant to require client certificates must not drop them.
     let mut client_auth = match tls.client_auth_type.as_str() {
+        "" | "none" => ClientAuth::None,
         "request" => ClientAuth::Request,
         "require-any" => ClientAuth::RequireAny,
         "verify-if-given" => ClientAuth::VerifyIfGiven,
         "require-and-verify" => ClientAuth::RequireAndVerify,
-        _ => ClientAuth::None,
+        other => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("tls.client-auth-type {other:?} is not a known client auth type"),
+            ));
+        }
     };
     if client_auth == ClientAuth::None && !tls.client_auth_cert.is_empty() {
         client_auth = ClientAuth::RequireAndVerify;
     }
-    let client_ca = if tls.client_auth_cert.is_empty() {
+    // Only the verifying modes load the CA, as mihomo loads it: a
+    // `client-auth-cert` beside `request`/`require-any` is not read.
+    let verifies = matches!(
+        client_auth,
+        ClientAuth::VerifyIfGiven | ClientAuth::RequireAndVerify
+    );
+    let client_ca = if !verifies || tls.client_auth_cert.is_empty() {
         None
     } else if concord_tls::has_certificate_pem(tls.client_auth_cert.as_bytes()) {
         Some(tls.client_auth_cert.clone().into_bytes())
@@ -283,14 +325,15 @@ fn tls_server(settings: &ControllerSettings) -> io::Result<TlsServer> {
             "client-auth-cert",
         )?)
     };
-    TlsServer::new(&ServerOptions {
+    let server = TlsServer::new(&ServerOptions {
         certs,
         client_auth,
         client_ca_pem: client_ca.as_deref(),
         // HTTP/1.1 only: this controller serves no h2, so it does not offer it.
         alpn: vec![b"http/1.1".to_vec()],
     })
-    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))
+    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+    Ok((server, client_auth == ClientAuth::RequireAndVerify))
 }
 
 /// Reads one TLS material file, confined to the home directory (or a `SAFE_PATHS`
@@ -353,7 +396,24 @@ fn bind_unix(
                     ),
                 ));
             }
-            Err(_) => std::fs::remove_file(&path)?,
+            // Only a refused connection proves the socket stale. Any other
+            // error (permission, a full backlog) may belong to a live owner,
+            // whose path is left alone.
+            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
+                let same = std::fs::symlink_metadata(&path)
+                    .is_ok_and(|now| now.dev() == meta.dev() && now.ino() == meta.ino());
+                if !same {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!(
+                            "external-controller-unix path {} changed while probing it",
+                            path.display()
+                        ),
+                    ));
+                }
+                std::fs::remove_file(&path)?;
+            }
+            Err(err) => return Err(err),
         }
     }
     let listener = tokio::net::UnixListener::bind(&path)?;
@@ -399,8 +459,12 @@ fn check_bind_targets(
 
 /// All validated addresses to bind, resolved and checked once so the listener cannot land on an
 /// address that was not validated, while still falling back across dual-stack results.
-async fn bind_target(address: &str, secret: &str) -> Result<Vec<SocketAddr>, BindError> {
-    let allow = allow_insecure();
+async fn bind_target(
+    address: &str,
+    secret: &str,
+    authenticated: bool,
+) -> Result<Vec<SocketAddr>, BindError> {
+    let allow = allow_insecure() || authenticated;
     let query = listen_address(address);
     let resolved: Vec<SocketAddr> = match query.parse::<SocketAddr>() {
         Ok(address) => vec![address],
@@ -610,9 +674,12 @@ async fn answer(
 /// mihomo mounts the DoH handler at the path, so the path and anything under it
 /// answer as DoH.
 fn is_doh_path(path: &str, doh_path: &str) -> bool {
-    path == doh_path
+    // A trailing slash names the same mount; the root mount covers every path.
+    let mount = doh_path.trim_end_matches('/');
+    mount.is_empty()
+        || path == mount
         || path
-            .strip_prefix(doh_path)
+            .strip_prefix(mount)
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
@@ -644,6 +711,10 @@ mod tests {
         assert!(is_doh_path("/dns-query/", "/dns-query"));
         assert!(!is_doh_path("/dns-queryx", "/dns-query"));
         assert!(!is_doh_path("/version", "/dns-query"));
+        assert!(is_doh_path("/dns-query", "/dns-query/"));
+        assert!(is_doh_path("/dns-query/example", "/dns-query/"));
+        assert!(!is_doh_path("/dns-queryx", "/dns-query/"));
+        assert!(is_doh_path("/anything", "/"));
     }
 
     #[test]
@@ -669,11 +740,11 @@ mod tests {
     #[tokio::test]
     async fn bind_target_returns_unresolvable_separately_from_insecure() {
         assert_eq!(
-            bind_target(":not-a-port", "secret").await,
+            bind_target(":not-a-port", "secret", false).await,
             Err(BindError::Unresolvable("0.0.0.0:not-a-port".to_string()))
         );
         assert_eq!(
-            bind_target("127.0.0.1:9090", "").await,
+            bind_target("127.0.0.1:9090", "", false).await,
             Ok(vec!["127.0.0.1:9090".parse().unwrap()])
         );
     }

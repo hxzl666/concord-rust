@@ -41,14 +41,14 @@ rand = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+rcgen = { workspace = true }
+time = { workspace = true }
 
 [dev-dependencies]
 concord-common = { workspace = true, features = ["io", "fuzzing"] }
 concord-test-support = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
-rcgen = { workspace = true }
 tempfile = { workspace = true }
-time = { workspace = true }
 
 [lints]
 workspace = true

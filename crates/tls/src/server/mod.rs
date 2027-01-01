@@ -89,6 +89,28 @@ pub enum ServerTlsError {
         field: &'static str,
         source: ::boring::error::ErrorStack,
     },
+    #[error("self-signed certificate: {0}")]
+    SelfSigned(#[from] rcgen::Error),
+}
+
+/// The ephemeral identity a TLS listener with neither certificate nor key
+/// serves, as mihomo's key pair loader makes one: RSA-2048, serial 1, a year
+/// either side of now, no name.
+pub fn self_signed_pem() -> Result<(String, String), ServerTlsError> {
+    use rcgen::{
+        CertificateParams, DistinguishedName, KeyPair, PKCS_RSA_SHA256, RsaKeySize, SerialNumber,
+    };
+    use time::{Duration, OffsetDateTime};
+
+    let key = KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048)?;
+    let validity = Duration::days(365);
+    let now = OffsetDateTime::now_utc();
+    let mut params = CertificateParams::default();
+    params.distinguished_name = DistinguishedName::new();
+    params.serial_number = Some(SerialNumber::from(vec![1]));
+    (params.not_before, params.not_after) = (now - validity, now + validity);
+    let cert = params.self_signed(&key)?;
+    Ok((cert.pem(), key.serialize_pem()))
 }
 
 fn pem_error(field: &'static str) -> impl FnOnce(pem::Error) -> ServerTlsError {

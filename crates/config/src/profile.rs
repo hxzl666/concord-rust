@@ -668,6 +668,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     check_fake_ip_filter(&dns, &provider_names)?;
     let inbounds = crate::listener::from_general(&raw.general, options.platform, &mut report)?;
     crate::listener::check_refs(&inbounds, &names.known, &names.quarantined, &sub_rules)?;
+    let tls = TlsConfig::from_map(&raw.tls)?;
 
     Ok(privileged_port::close_in(Profile {
         general,
@@ -693,7 +694,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         rules,
         mitm,
         modules: modules.list,
-        tls: TlsConfig::from_map(&raw.tls),
+        tls,
         inbounds,
         platform: options.platform,
         report,
