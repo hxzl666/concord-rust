@@ -121,6 +121,77 @@ fn geoip_dat_serves_when_no_mmdb_is_present() {
 }
 
 #[test]
+fn a_loaded_mmdb_is_not_replaced_by_the_dat_fallback_on_a_failed_reload() {
+    let (dir, store) = store();
+    let mmdb = build(
+        "GeoLite2-Country",
+        &[(
+            "1.0.0.0",
+            8,
+            Value::map(vec![(
+                "country",
+                Value::map(vec![("iso_code", Value::s("CN"))]),
+            )]),
+        )],
+    );
+    std::fs::write(dir.path().join("geoip.metadb"), mmdb).unwrap();
+    std::fs::write(
+        dir.path().join("GeoIP.dat"),
+        ip_dat("custom", &[(&[1, 0, 0, 0], 8)], false),
+    )
+    .unwrap();
+    store.ensure(GeoFile::Mmdb).unwrap();
+    assert!(store.has_country(addr("1.2.3.4"), "cn"));
+
+    // The mmdb breaks: the reload fails and the loaded mmdb keeps serving,
+    // rather than a .dat loading behind it and reporting success.
+    std::fs::write(dir.path().join("geoip.metadb"), b"not a database").unwrap();
+    assert!(store.reload(GeoFile::Mmdb).is_err());
+    assert!(store.has_country(addr("1.2.3.4"), "cn"));
+    assert!(!store.has_country(addr("1.2.3.4"), "custom"));
+}
+
+#[test]
+fn an_mmdb_arriving_after_the_dat_takes_over_and_releases_it() {
+    let (dir, store) = store();
+    std::fs::write(
+        dir.path().join("GeoIP.dat"),
+        ip_dat("custom", &[(&[1, 0, 0, 0], 8)], false),
+    )
+    .unwrap();
+    store.ensure(GeoFile::Mmdb).unwrap();
+    assert!(store.has_country(addr("1.2.3.4"), "custom"));
+
+    let mmdb = build(
+        "GeoLite2-Country",
+        &[(
+            "1.0.0.0",
+            8,
+            Value::map(vec![(
+                "country",
+                Value::map(vec![("iso_code", Value::s("CN"))]),
+            )]),
+        )],
+    );
+    std::fs::write(dir.path().join("geoip.metadb"), mmdb).unwrap();
+    store.reload(GeoFile::Mmdb).unwrap();
+    assert!(store.has_country(addr("1.2.3.4"), "cn"));
+    assert!(!store.has_country(addr("1.2.3.4"), "custom"));
+    assert!(store.ip_dat.load().is_none());
+}
+
+#[test]
+fn a_broken_dat_reports_its_own_error_when_no_mmdb_exists() {
+    let (dir, store) = store();
+    std::fs::write(dir.path().join("GeoIP.dat"), b"\xff\xff\xff").unwrap();
+    let err = store.ensure(GeoFile::Mmdb).unwrap_err();
+    assert!(
+        matches!(err, GeoError::DecodeSite { ref file, .. } if file == "GeoIP.dat"),
+        "{err}"
+    );
+}
+
+#[test]
 fn asn_layouts() {
     let (dir, store) = store();
     let record = |n: u32, org: &str| {

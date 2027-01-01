@@ -354,7 +354,17 @@ impl GeoStore {
         match file {
             GeoFile::Mmdb => match self.reload_mmdb(file) {
                 Ok(()) => Ok(()),
-                Err(err) => self.load_ip_dat().map_err(|_| err),
+                // The .dat fallback stands in only while no mmdb is loaded:
+                // with one serving, a failed reload keeps it and says so,
+                // rather than loading a .dat no query would consult.
+                Err(err) if self.mmdb.load().is_some() => Err(err),
+                Err(err) => match self.load_ip_dat() {
+                    Ok(()) => Ok(()),
+                    // No .dat either: the mmdb error is the one to act on.
+                    // A .dat that exists but will not load is its own error.
+                    Err(GeoError::Missing { .. }) => Err(err),
+                    Err(dat_err) => Err(dat_err),
+                },
             },
             GeoFile::Asn => {
                 let path = self.existing(file)?;
@@ -381,6 +391,8 @@ impl GeoStore {
         let source = self.open_source(&path, file)?;
         let db = IpDb::from_source(source).map_err(|m| mmdb::invalid(file, m))?;
         self.mmdb.store(Some(Arc::new(db)));
+        // Queries prefer the mmdb, so the fallback it replaces is released.
+        self.ip_dat.store(None);
         Ok(())
     }
 
