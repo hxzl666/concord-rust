@@ -99,8 +99,11 @@ measurement. Samples across components can span an update.
 `concord-controller`; an empty address closes it, and a change moves it, ending the sessions on the old address.
 `externalControllerCors` (`allowOrigins`, `allowPrivateNetwork`) says which browser origins may call it; an absent
 field takes mihomo's default (every origin, private network allowed), and `allowOrigins: []` refuses every
-cross-origin request, which a profile cannot ask for. The profile's `external-controller`, `secret` and
-`external-controller-cors` are ignored while a host drives the core (`host_owned_key`, at `info`).
+cross-origin request, which a profile cannot ask for. The profile's `external-controller`, `secret`,
+`external-controller-cors` and the TLS/Unix/routing-mark/DoH controller keys are ignored while a host
+drives the core (`host_owned_key`, at `info`); a host opens only the plain controller, through
+`config.patch`. A core running on its own opens the profile's TLS and Unix controller listeners and the
+DoH path alongside the plain one, the Unix socket and DoH path without the secret, as mihomo does.
 
 A dashboard may change what the host keeps: a group's pick (`PUT /proxies/:name`, `DELETE` to clear a fixed pick)
 and the general settings `PATCH /configs` reaches (`mode`, `log-level`, `ipv6`, `allow-lan`, `bind-address`,

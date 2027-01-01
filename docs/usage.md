@@ -158,7 +158,10 @@ which defaults to the `MetaCubeX/meta-rules-dat` releases. Files placed there be
 ## Dashboards
 
 The profile's `external-controller` and `secret` serve the Clash REST API, so dashboards such as metacubexd, zashboard
-and yacd connect as they do to other Clash cores. [compatibility.md](compatibility.md) lists the endpoints that differ.
+and yacd connect as they do to other Clash cores. `external-controller-tls` (with the `tls` section's
+`certificate`/`private-key`, inline PEM or files in the home directory), `external-controller-unix` and
+`external-doh-server` open alongside it as in mihomo; the Unix socket and the DoH path take no secret, so keep
+them local. [compatibility.md](compatibility.md) lists the endpoints and details that differ.
 
 ## Embedding
 
